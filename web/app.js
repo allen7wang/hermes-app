@@ -358,6 +358,7 @@
       this.highlight = null;
       this.searchOpen = false;
       this.searchQuery = "";
+      this.searchPage = 0;
       this.expanded = new Set();
       this.metaRequested = false;
     }
@@ -1638,14 +1639,22 @@
 
   function searchPanel(conv, visible) {
     const entries = visible.map((message) => ({ id: message.id, label: Core.roleLabel(message), text: message.content }));
-    const hits = Core.messageSearchHits(entries, conv.searchQuery).slice(0, 50);
+    const { hits, total, page, pageCount } = Core.messageSearchPage(entries, conv.searchQuery, conv.searchPage);
+    conv.searchPage = page;
     let list = "";
     if (!conv.searchQuery.trim()) list = `<p class="search-note">输入关键词，点按结果回到对应消息。</p>`;
     else if (!hits.length) list = `<p class="search-note">没有找到“${esc(conv.searchQuery.trim())}”。</p>`;
     else list = hits.map((hit) => `<button class="hit" data-act="jump" data-id="${esc(hit.entry.id)}"><small>${esc(hit.entry.label)}</small><span>${esc(hit.before)}<mark>${esc(hit.match)}</mark>${esc(hit.after)}</span></button>`).join("");
     return `<div class="search-panel">
       <label class="search">${icon("search")}<input id="messageSearch" type="search" value="${esc(conv.searchQuery)}" placeholder="关键词" aria-label="查找已加载消息" autocomplete="off"></label>
-      <small class="muted">此服务端会话已加载的消息 · ${visible.length} 条；更早记录需先加载</small>
+      <small class="muted">仅查找此服务端会话已加载的消息 · ${visible.length} 条${conv.hasOlder ? "；更早记录需先加载" : ""}</small>
+      ${conv.searchQuery.trim() ? `<div class="search-results-head">
+        <small class="muted" role="status">匹配 ${total} 条消息${pageCount > 1 ? ` · 第 ${page + 1}/${pageCount} 页` : ""}</small>
+        ${pageCount > 1 ? `<div class="search-pagination">
+          <button id="searchPrevious" class="chip small" data-act="search-page" data-page="${page - 1}" ${page === 0 ? "disabled" : ""}>上一页</button>
+          <button id="searchNext" class="chip small" data-act="search-page" data-page="${page + 1}" ${page + 1 === pageCount ? "disabled" : ""}>下一页</button>
+        </div>` : ""}
+      </div>` : ""}
       <div class="hits">${list}</div>
     </div>`;
   }
@@ -2078,6 +2087,16 @@
       render();
       if (conv.searchOpen) document.getElementById("messageSearch")?.focus();
     }),
+    "search-page": (el) => withConv((conv) => {
+      conv.searchPage = Number(el.dataset.page);
+      render();
+      // Keep keyboard focus in the controls when the clicked button reaches a boundary.
+      const target = document.getElementById(el.id);
+      if (!target || target.disabled) {
+        const other = document.getElementById(el.id === "searchNext" ? "searchPrevious" : "searchNext");
+        (other && !other.disabled ? other : document.getElementById("messageSearch"))?.focus();
+      }
+    }),
     jump: (el) => withConv((conv) => { conv.highlight = el.dataset.id; conv.jumpTo = el.dataset.id; conv.follow = false; render(); }),
     latest: () => withConv((conv) => { conv.follow = true; conv.highlight = null; render(); }),
     "conv-rename": () => withConv(renameDialog),
@@ -2236,7 +2255,13 @@
         return;
       case "sessionQuery": state.remote.query = el.value; scheduleRender(); return;
       case "jobQuery": state.jobs.query = el.value; scheduleRender(); return;
-      case "messageSearch": if (conv) { conv.searchQuery = el.value; scheduleRender(); } return;
+      case "messageSearch":
+        if (conv) {
+          if (conv.searchQuery !== el.value) conv.searchPage = 0;
+          conv.searchQuery = el.value;
+          scheduleRender();
+        }
+        return;
       default: break;
     }
     if (el.dataset.bind) {

@@ -11,7 +11,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const VERSION = "5.0.0";
+  const VERSION = "5.0.1";
 
   // ---------------------------------------------------------------- text helpers
 
@@ -1419,6 +1419,18 @@
     }).filter(Boolean);
   }
 
+  const MESSAGE_SEARCH_PAGE_SIZE = 50;
+
+  /** Search all supplied entries, but render at most one page of results at a time. */
+  function messageSearchPage(entries, query, requestedPage = 0) {
+    const hits = messageSearchHits(entries, query);
+    const total = hits.length;
+    const pageCount = Math.ceil(total / MESSAGE_SEARCH_PAGE_SIZE);
+    const page = Math.max(0, Math.min(pageCount - 1, Number.isInteger(requestedPage) ? requestedPage : 0));
+    const start = page * MESSAGE_SEARCH_PAGE_SIZE;
+    return { total, page, pageCount, hits: hits.slice(start, start + MESSAGE_SEARCH_PAGE_SIZE) };
+  }
+
   return {
     VERSION,
     esc, matches, snippet, charCount, utf8Length,
@@ -1434,6 +1446,6 @@
     normalizeApproval, approvalActions, approvalChoiceAllowed, approvalProgress, approvalPaths,
     SSEParser, SessionStreamDecoder, sessionChatBody, missingParts, createClient,
     PAIRING_DEFAULT_NAME, encodePairing, decodePairing, pairingText,
-    qrEncode, qrSvg, renderMarkdown, markdownBlocks, inlineMarkdown, messageSearchHits
+    qrEncode, qrSvg, renderMarkdown, markdownBlocks, inlineMarkdown, messageSearchHits, messageSearchPage
   };
 });

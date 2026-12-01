@@ -281,6 +281,25 @@ async function logicChecks() {
     assert.equal(hits[0].match, "Release");
     assert.ok(hits[0].before.startsWith("…") && hits[0].after.endsWith("…"));
   });
+  await check("message search pages count all matching messages and preserve their order", () => {
+    const entries = Array.from({ length: 123 }, (_, i) => ({ id: String(i), text: i % 2 ? "other" : "巡检 巡检" }));
+    const first = Core.messageSearchPage(entries, " 巡检 ");
+    assert.deepEqual([first.total, first.page, first.pageCount, first.hits.length], [62, 0, 2, 50]);
+    const second = Core.messageSearchPage(entries, "巡检", 1);
+    assert.deepEqual([second.total, second.page, second.pageCount, second.hits.length], [62, 1, 2, 12]);
+    assert.deepEqual(first.hits.concat(second.hits).map((hit) => hit.entry.id),
+      entries.filter((entry) => entry.text.includes("巡检")).map((entry) => entry.id));
+  });
+  await check("message search clamps page after refresh and handles empty, exact and invalid pages", () => {
+    const entries = Array.from({ length: 50 }, (_, i) => ({ id: String(i), text: "one" }));
+    for (const page of [-2, 1, 999, NaN, 0.5]) {
+      const result = Core.messageSearchPage(entries, "one", page);
+      assert.deepEqual([result.total, result.page, result.pageCount, result.hits.length], [50, 0, 1, 50]);
+    }
+    for (const query of ["", "   ", "missing"]) {
+      assert.deepEqual(Core.messageSearchPage(entries, query, 10), { total: 0, page: 0, pageCount: 0, hits: [] });
+    }
+  });
   await check("markdown escapes HTML and limits links", () => {
     const html = Core.renderMarkdown('<img src=x onerror=alert(1)> [x](javascript:alert(1)) [ok](https://a.example/?q="1") **粗** `<b>`\n\n```js\n</code><script>\n```');
     assert.ok(!/<img|<script|href="javascript/i.test(html), html);

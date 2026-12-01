@@ -1,7 +1,5 @@
 /*
- * Hermes Web 5.0: the server side of the iOS app in a browser. Workbench inbox, server sessions,
- * approvals and run state, scheduled jobs, pairing, appearance and browser-local project notebooks. Content of the
- * iOS app (local conversations, projects, knowledge, message library, drafts, backups) is not here.
+ * Hermes Web: server sessions and jobs, plus temporary project notebooks and text drafts.
  */
 (function () {
   "use strict";
@@ -144,12 +142,11 @@
   function applyConnection() {
     for (const conv of state.conversations.values()) if (conv.abort) conv.abort.abort();
     state.generation++;
-    resetNotebook();
+    resetLocalWorkspace();
     state.remote = newRemoteState();
     state.jobs = newJobsState(state.jobs);
     state.conversations = new Map();
     state.currentKey = null;
-    state.drafts = new Map();
     state.models = [];
     state.outcomes = loadOutcomes();
     state.connStatus = connectionValid() ? "checking" : "unconfigured";
@@ -328,6 +325,8 @@
 
   class Conversation {
     constructor(session) {
+      // Late responses from an earlier connection must use that connection's draft store.
+      this.drafts = state.drafts;
       this.key = "c" + (++convSeq);
       this.session = session;
       this.activeSessionId = session.id;
@@ -365,12 +364,19 @@
     }
 
     get canSend() { return !this.isSending && !this.isLoading && !this.isLoadingOlder; }
-    get draft() { return state.drafts.get(this.activeSessionId) || ""; }
+    get draft() { return this.drafts.get(this.activeSessionId)?.text || ""; }
     set draft(value) {
-      if (value) state.drafts.set(this.activeSessionId, value);
-      else state.drafts.delete(this.activeSessionId);
+      writeDraft(this.drafts, this.activeSessionId, value, localWorkspaceEnabled ? Core.sessionTitle(this.session) : "");
     }
     get visibleMessages() { return this.messages.filter(Core.messageIsVisible); }
+  }
+
+  // A session ID can change during compaction without a user edit. Keep that edit's order.
+  let draftEditOrder = 0;
+  function writeDraft(drafts, id, text, title) {
+    if (drafts.get(id)?.text === text) return;
+    if (text) drafts.set(id, { text, title, order: ++draftEditOrder });
+    else drafts.delete(id);
   }
 
   function findConversation(id) {
@@ -386,10 +392,14 @@
 
   function setActiveSessionId(conv, id) {
     if (!id || id === conv.activeSessionId) return;
-    const draft = conv.draft;
-    state.drafts.delete(conv.activeSessionId);
+    const draft = conv.drafts.get(conv.activeSessionId);
+    conv.drafts.delete(conv.activeSessionId);
     conv.activeSessionId = id;
-    if (draft) conv.draft = draft;
+    if (draft) {
+      const existing = conv.drafts.get(id);
+      if (existing && existing.text !== draft.text) conv.draft = existing.text + "\n\n" + draft.text;
+      else if (!existing || existing.order < draft.order) conv.drafts.set(id, draft);
+    }
     if (state.currentKey === conv.key && state.route.name === "session" && state.route.id !== id) {
       state.route = { name: "session", id };
       history.replaceState(null, "", "#/sessions/" + encodeURIComponent(id));
@@ -488,6 +498,7 @@
     const input = conv.draft.trim();
     const image = conv.pendingImage;
     if (!conv.canSend || conv.loadingPhoto || (!input && !image)) return;
+    const draftsAtSend = conv.drafts;
     const sessionAtSend = conv.activeSessionId;
     const knownIds = new Set(conv.messages.map((message) => message.id));
     const controller = new AbortController();
@@ -537,7 +548,7 @@
       try { applied = await refreshLatest(conv, sessionAtSend); } catch { applied = false; }
       // Never resend. Whatever the server did not save goes back into the composer.
       const missing = Core.missingParts({ knownIds, messages: conv.messages, input, hadImage: Boolean(image), confirmed: applied });
-      if (conv.activeSessionId !== sessionAtSend || missing.text || missing.image) {
+      if (draftsAtSend === state.drafts && (conv.activeSessionId !== sessionAtSend || missing.text || missing.image)) {
         restoreUnsent(conv, missing.text || !applied ? input : "", missing.image || !applied ? image : null);
       }
     } finally {
@@ -617,8 +628,9 @@
   }
 
   async function stopAndRevise(conv) {
+    const draftsAtStop = conv.drafts;
     const text = conv.revision.trim();
-    if (!text || !(await stopRun(conv))) return;
+    if (!text || !(await stopRun(conv)) || draftsAtStop !== state.drafts) return;
     if (conv.isSending) conv.revisionOverridesRestore = true;
     conv.draft = text;
     conv.revision = "";
@@ -687,7 +699,7 @@
       message: "会话和消息会从 Hermes 服务器删除。", confirmLabel: "删除", danger: true,
       async onConfirm() {
         await api().deleteSession(conv.activeSessionId);
-        state.drafts.delete(conv.activeSessionId);
+        conv.drafts.delete(conv.activeSessionId);
         state.remote.sessions = state.remote.sessions.filter((item) => item.id !== conv.activeSessionId);
         state.conversations.delete(conv.key);
         state.currentKey = null;
@@ -976,7 +988,7 @@
     if (anySending()) { showAlert("暂时无法移除", "回复进行中，停止或完成后即可修改连接。"); return; }
     openModal({
       kind: "confirm", title: `移除“${state.conn.name || Core.hostOf(state.conn.url) || "自定义连接"}”？`,
-      message: "会从这个浏览器删除连接设置并清除本页临时摘录。请先导出需要保留的摘录。服务器上的会话与任务会保留。", confirmLabel: "移除", danger: true,
+      message: "会从这个浏览器删除连接设置并清除本页临时摘录和文字草稿。请先导出需要保留的摘录。服务器上的会话与任务会保留。", confirmLabel: "移除", danger: true,
       async onConfirm() {
         store.remove(KEYS.url);
         store.remove(KEYS.key);
@@ -1205,6 +1217,7 @@
     const parts = String(hash || "").replace(/^#\/?/, "").split("/").filter(Boolean);
     const id = parts[1] ? safeDecode(parts[1]) : null;
     switch (parts[0]) {
+      case "drafts": return { name: "drafts" };
       case "notebooks": return { name: "notebooks", project: id };
       case "inbox": return { name: "inbox" };
       case "sessions": return id ? { name: "session", id } : { name: "sessions" };
@@ -1223,10 +1236,15 @@
     else location.hash = hash;
   }
 
+  function isLocalRoute(route) {
+    return route?.name === "drafts" || route?.name === "notebooks";
+  }
+
   let previousRoute = null;
   function onRoute() {
-    if (state.modal?.notebook) state.modal = null;
+    if (state.modal?.localOnly) state.modal = null;
     previousRoute = state.route;
+    if (previousRoute.name === "drafts") draftQuery = "";
     state.route = parseRoute(location.hash);
     state.menu = null;
     enterRoute();
@@ -1236,7 +1254,7 @@
   /** Loads what a page needs, like the iOS views do when they appear. */
   function enterRoute() {
     const route = state.route;
-    if (route.name === "notebooks") {
+    if (isLocalRoute(route)) {
       state.currentKey = null;
       if (route.project && !notebook?.project(route.project)) {
         history.replaceState(null, "", "#/notebooks");
@@ -1244,7 +1262,7 @@
       }
       return;
     }
-    if (previousRoute?.name === "notebooks" && connectionValid() && state.connStatus === "unchecked") checkConnection();
+    if (isLocalRoute(previousRoute) && connectionValid() && state.connStatus === "unchecked") checkConnection();
     if (previousRoute && previousRoute.name === "session" && route.name !== "session") reloadSessions();
     if (!connectionValid()) return;
     const r = state.remote;
@@ -1401,6 +1419,7 @@
     let view;
     if (!configured) view = settingsView(true);
     else if (split) view = sessionsSplit(route);
+    else if (route.name === "drafts") view = draftsView();
     else if (route.name === "notebooks") view = notebookView();
     else if (route.name === "home") view = homeView();
     else if (route.name === "inbox") view = inboxView();
@@ -1421,7 +1440,7 @@
     const approvals = inboxApprovals().length;
     const name = state.route.name;
     return [
-      { href: "#/", label: "工作台", icon: "home", active: name === "home" || name === "inbox" || name === "notebooks", badge: approvals },
+      { href: "#/", label: "工作台", icon: "home", active: name === "home" || name === "inbox" || isLocalRoute(state.route), badge: approvals },
       { href: "#/sessions", label: "对话", icon: "chats", active: name === "sessions" || name === "session" },
       { href: "#/jobs", label: "定时任务", icon: "jobs", active: name === "jobs" || name === "job" },
       { href: "#/settings", label: "设置", icon: "settings", active: name === "settings" }
@@ -1484,6 +1503,7 @@
       <section class="section">
         ${sectionTitle("常用")}
         <div class="tiles">
+          <a class="card shortcut" href="#/drafts">${tile("pencil", "accent")}<strong>继续草稿</strong><small>${localWorkspaceEnabled ? draftCountLabel() : "账号身份未验证"}</small></a>
           <a class="card shortcut" href="#/notebooks">${tile("book", "accent")}<strong>本机摘录本</strong><small>${notebook ? "本页临时摘录与笔记" : "账号身份未验证"}</small></a>
           <a class="card shortcut" href="#/jobs">${tile("jobs", "info")}<strong>定时任务</strong><small>${jobs.loaded ? `${jobs.list.length} 个 · 运行中 ${running}` : jobs.error && jobs.error.kind === "relayRoute" ? "默认连接暂不支持" : "服务端任务"}</small></a>
           <a class="card shortcut" href="#/inbox">${tile("inbox", "accent")}<strong>收件箱</strong><small>待处理 ${Core.pendingCount(inboxApprovals().length, jobs.list)} · 结果 ${state.outcomes.length}</small></a>
@@ -1705,6 +1725,77 @@
       ${long ? `<button class="link-btn small" data-act="expand" data-id="${id}">${expanded ? "收起" : "展开全部"}</button>` : ""}</div>`;
   }
 
+  // ---- local text drafts
+
+  function visibleDrafts() {
+    return Array.from(state.drafts).filter(([, entry]) => entry.text.trim())
+      .sort((a, b) => b[1].order - a[1].order);
+  }
+
+  function draftCountLabel() {
+    const count = visibleDrafts().length;
+    return count ? `${count} 份未发送文字` : "本页未发送的文字";
+  }
+
+  function draftTitle(id, entry) {
+    const session = state.remote.sessions.find(item => item.id === id) || findConversation(id)?.session;
+    return session ? Core.sessionTitle(session) : entry.title;
+  }
+
+  function draftsView() {
+    const header = pageHead("继续草稿", "", "#/");
+    if (!localWorkspaceEnabled) {
+      const reason = state.conn.mode === "default" ? "工作台中继未提供可验证的账号标识。" : "连接环境已变化，请刷新后重新开始。";
+      return `<div class="page drafts-page">${header}${emptyState("pencil", "草稿列表已锁定", reason)}</div>`;
+    }
+    const entries = visibleDrafts();
+    const rows = [];
+    for (const [id, entry] of entries) {
+      const title = draftTitle(id, entry);
+      if (!Core.matches(draftQuery, [title, entry.text])) continue;
+      rows.push(`<article class="card draft-card">
+        <h2 class="ellipsis">${esc(title)}</h2><p class="clamp-2">${esc(Core.snippet(entry.text))}</p>
+        <footer><button class="link-btn" data-act="edit-draft" data-id="${esc(id)}">续写草稿</button>
+        <a class="link-btn" href="${sessionHref(id)}">打开原会话</a>
+        <button class="link-btn danger" data-act="discard-draft" data-id="${esc(id)}">清除草稿</button></footer>
+      </article>`);
+    }
+    return `<div class="page drafts-page">${header}
+      <p class="footnote">文字仅保留在本页本次连接中，刷新、关闭或重新设置连接后清除。</p>
+      ${entries.length ? `<label class="search">${icon("search")}<input id="draftQuery" type="search" aria-label="搜索会话标题或草稿正文" placeholder="搜索会话标题或草稿正文" autocomplete="off" value="${esc(draftQuery)}"></label>
+      <p class="footnote" role="status">${draftQuery.trim() ? `找到 ${rows.length} / ${entries.length} 份草稿` : `${entries.length} 份草稿 · 最近修改优先`}</p>` : ""}
+      ${rows.length ? `<div class="stack">${rows.join("")}</div>` : entries.length ? emptyState("search", "没有匹配的草稿", "试试会话标题或正文中的其他词。") : emptyState("pencil", "还没有文字草稿", "在会话输入框写下文字，离开后可从这里继续。")}
+    </div>`;
+  }
+
+  function openDraftAction(id, discard) {
+    const entry = state.drafts.get(id);
+    if (!localWorkspaceEnabled || !entry) return;
+    const title = draftTitle(id, entry);
+    function checkCurrent() {
+      if (!localWorkspaceEnabled || state.drafts.get(id) !== entry) {
+        throw new Error("这份草稿已变化，请返回列表重新核对。");
+      }
+    }
+    if (discard) {
+      openModal({ kind: "confirm", localOnly: true, title: `清除「${title}」的文字草稿？`,
+        message: "只清除这段会话的未发送文字。", confirmLabel: "清除草稿", danger: true,
+        onConfirm() {
+          checkCurrent();
+          state.drafts.delete(id);
+          closeModal();
+        } });
+    } else {
+      openModal({ kind: "draft-editor", localOnly: true, title, value: entry.text,
+        onConfirm() {
+          checkCurrent();
+          if (!this.value.trim()) throw new Error("请输入文字，或返回列表选择「清除草稿」。");
+          writeDraft(state.drafts, id, this.value, title);
+          closeModal();
+        } });
+    }
+  }
+
   // ---- local project notebooks
 
   const notebookHref = id => "#/notebooks/" + enc(id);
@@ -1714,16 +1805,30 @@
   let notebook = null;
   let notebookNotice = relayNotice;
 
-  function resetNotebook() {
-    if (state.modal?.notebook) state.modal = null;
-    notebook = state.conn.mode === "custom" && connectionValid() ? HermesNotebooks.createTemporary() : null;
+  let localWorkspaceEnabled = false;
+  let draftQuery = "";
+
+  function resetLocalWorkspace() {
+    if (state.modal?.localOnly) state.modal = null;
+    state.drafts.clear();
+    state.drafts = new Map();
+    draftQuery = "";
+    localWorkspaceEnabled = state.conn.mode === "custom" && connectionValid();
+    notebook = localWorkspaceEnabled ? HermesNotebooks.createTemporary() : null;
     notebookNotice = notebook ? temporaryNotice : relayNotice;
   }
 
-  function lockNotebook(cleanURL = true) {
+  function lockLocalWorkspace(cleanURL = true) {
+    localWorkspaceEnabled = false;
+    state.drafts.clear();
+    state.drafts = new Map();
+    for (const conv of state.conversations.values()) conv.drafts = state.drafts;
+    draftQuery = "";
+    // Clear private UI immediately, even during an input-method composition.
+    composing = false;
     notebook = null;
     notebookNotice = changedNotice;
-    if (state.modal?.notebook) state.modal = null;
+    if (state.modal?.localOnly) state.modal = null;
     if (state.route.name === "notebooks") {
       state.route.project = null;
       if (cleanURL && location.hash !== "#/notebooks") history.replaceState(null, "", "#/notebooks");
@@ -1761,7 +1866,7 @@
 
   function clipEditor(source, existing = null) {
     if (!notebook) { showAlert("摘录本已锁定", notebookNotice); return; }
-    openModal({ kind: "clip-editor", notebook: true, workspace: notebook, source, existing,
+    openModal({ kind: "clip-editor", localOnly: true, workspace: notebook, source, existing,
       project: existing?.project || "", note: existing?.note || "", choices: notebook.projects() });
   }
 
@@ -1785,7 +1890,7 @@
     if (modal.existing) {
       closeModal();
       go(notebookHref(projectId));
-    } else openModal({ kind: "clip-saved", notebook: true, project: modal.project.trim(), projectId });
+    } else openModal({ kind: "clip-saved", localOnly: true, project: modal.project.trim(), projectId });
   }
 
   function selectedClip(el) {
@@ -1807,7 +1912,7 @@
         <button class="pill tone-danger" data-act="stop-revise" ${conv.isStopping || !conv.revision.trim() ? "disabled" : ""}>停止并放进输入框</button></div></div>` : ""}
       <div class="composer">
         ${conv.pendingImage ? `<div class="thumb"><img src="${esc(conv.pendingImage)}" alt="待发送图片"><button class="thumb-remove" data-act="remove-image" aria-label="移除图片">${icon("x")}</button></div>` : ""}
-        <textarea id="draft" rows="1" data-grow placeholder="继续这段服务端会话…" aria-label="服务端会话消息">${esc(conv.draft)}</textarea>
+        <textarea id="draft" rows="1" autocomplete="off" data-grow placeholder="继续这段服务端会话…" aria-label="服务端会话消息">\n${esc(conv.draft)}</textarea>
         <div class="composer-bar">
           <label class="icon-btn${disabledPhoto ? " disabled" : ""}" title="添加图片" aria-label="添加图片"><input type="file" accept="image/*" data-file="image" hidden ${disabledPhoto ? "disabled" : ""}>${conv.loadingPhoto ? spinner() : icon("image")}</label>
           <span class="grow hint">${IS_MAC ? "⌘" : "Ctrl"}+Enter 发送</span>
@@ -1949,7 +2054,7 @@
         <p>在 ~/.hermes/.env 中设置 API_SERVER_ENABLED=true 和 API_SERVER_KEY，然后运行 hermes gateway。默认服务端口是 8642。远程连接使用 HTTPS；从网页直接连接时，服务需允许本页来源（CORS）。局域网 HTTP 地址请在本机运行 python3 web/serve.py 后使用。</p></details></div>
       <h3 class="group-title">关于 Hermes Web</h3>
       <div class="group"><div class="kv"><span>版本</span><span>${esc(Core.VERSION)}</span></div></div>
-      <p class="footnote">网页版处理服务端内容：会话、审批、运行状态和定时任务由你连接的服务器管理。iOS 的本机对话、项目、资料、消息库、本机草稿和 JSON 备份不在网页中。</p>
+      <p class="footnote">网页版处理服务端内容：会话、审批、运行状态和定时任务由你连接的服务器管理。iOS 的本机对话、项目、资料、消息库、本机对话草稿和 JSON 备份由 iOS 管理。网页的「继续草稿」只整理本页服务端会话的未发送文字。</p>
     </div>`;
   }
 
@@ -1962,6 +2067,7 @@
       <p class="footnote">服务根路径、以 /v1 结尾的地址和 Profile 路径都可以，例如 https://example.com/p/work/v1。</p>
       ${form.feedback ? `<p class="feedback ${form.ok ? "ok" : "bad"}" role="status">${icon(form.ok ? "checkCircle" : "alert")}<span>${esc(form.feedback)}</span></p>` : ""}
       ${form.models.length ? `<div class="model-list">${form.models.slice(0, 12).map((name) => `<span class="chip small">${esc(name)}</span>`).join("")}</div>` : ""}
+      ${localWorkspaceEnabled && visibleDrafts().length ? `<p class="footnote warning-text">保存连接将清除本页的未发送文字草稿。</p>` : ""}
       ${notebook?.projects().length ? `<p class="footnote warning-text">保存连接将清除本页临时摘录。需要保留时请先回到摘录本导出 Markdown。</p>` : ""}
       <div class="form-actions">
         ${connectionValid() ? `<button type="button" class="btn subtle" data-act="cancel-form">取消</button>` : ""}
@@ -1993,6 +2099,13 @@
           ${modal.error ? `<p class="feedback bad">${icon("alert")}<span>${esc(modal.error)}</span></p>` : ""}
           <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy ? "disabled" : ""}>取消</button>
           <button type="submit" class="btn primary" ${modal.busy || (modal.required && !modal.value.trim()) ? "disabled" : ""}>${modal.busy ? spinner() : ""}${esc(modal.confirmLabel)}</button></div></form>`;
+        break;
+      case "draft-editor":
+        body = `<form data-form="draft-editor"><h2>续写草稿</h2>
+          <label class="field"><span>${esc(modal.title)}</span><textarea id="draftEditor" rows="7" autocomplete="off" autofocus>\n${esc(modal.value)}</textarea></label>
+          ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
+          <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close">取消</button>
+          <button type="submit" class="btn primary">保存草稿</button></div></form>`;
         break;
       case "clip-editor":
         body = clipForm(modal);
@@ -2200,7 +2313,7 @@
       const clip = selectedClip(el);
       if (!clip) return;
       const workspace = notebook;
-      openModal({ kind: "confirm", notebook: true, title: "移除这条本机摘录？", confirmLabel: "移除", danger: true,
+      openModal({ kind: "confirm", localOnly: true, title: "移除这条本机摘录？", confirmLabel: "移除", danger: true,
         message: `将从「${clip.project}」移除这份文字快照和笔记。来源会话保留。`,
         onConfirm() {
           if (!notebook || notebook !== workspace) throw new Error(changedNotice);
@@ -2213,6 +2326,8 @@
       const view = notebook?.project(state.route.project);
       if (view?.clips.length) downloadMarkdown(HermesNotebooks.markdown(view.name, view.clips), view.name);
     },
+    "edit-draft": el => openDraftAction(el.dataset.id, false),
+    "discard-draft": el => openDraftAction(el.dataset.id, true),
     "new-session": newSessionDialog,
     "reload-sessions": reloadSessions,
     "more-sessions": loadMoreSessions,
@@ -2359,6 +2474,7 @@
     if (!form) return;
     event.preventDefault();
     switch (form.dataset.form) {
+      case "draft-editor": if (state.modal?.kind === "draft-editor") runModal(() => state.modal.onConfirm()); break;
       case "clip-editor": runModal(() => saveClip(state.modal)); break;
       case "connection": saveForm(); break;
       case "prompt":
@@ -2379,6 +2495,8 @@
     const el = event.target;
     const conv = currentConversation();
     switch (el.id) {
+      case "draftQuery": if (localWorkspaceEnabled) { draftQuery = el.value; scheduleRender(); } return;
+      case "draftEditor": if (state.modal?.kind === "draft-editor") state.modal.value = el.value; return;
       case "clipProject": if (state.modal?.kind === "clip-editor") state.modal.project = el.value; return;
       case "clipNote": if (state.modal?.kind === "clip-editor") state.modal.note = el.value; return;
       case "draft":
@@ -2486,12 +2604,12 @@
   // Invalidate on a config notification, without reading the old or new credential values.
   window.addEventListener("storage", event => {
     if (event.storageArea === localStorage && (event.key === null || [KEYS.mode, KEYS.url, KEYS.name, KEYS.key].includes(event.key))) {
-      lockNotebook();
+      lockLocalWorkspace();
     }
   });
-  window.addEventListener("pagehide", () => lockNotebook(false));
+  window.addEventListener("pagehide", () => lockLocalWorkspace(false));
   window.addEventListener("pageshow", event => {
-    if (event.persisted) lockNotebook();
+    if (event.persisted) lockLocalWorkspace();
   });
 
   // Closing the page ends open streams, and the server then stops those runs.
@@ -2501,12 +2619,12 @@
 
   // ------------------------------------------------------------------ start
 
-  resetNotebook();
+  resetLocalWorkspace();
   applyAppearance();
   state.route = parseRoute(location.hash);
   state.outcomes = loadOutcomes();
   if (connectionValid()) {
-    if (state.route.name === "notebooks") state.connStatus = "unchecked";
+    if (isLocalRoute(state.route)) state.connStatus = "unchecked";
     else checkConnection();
   }
   enterRoute();

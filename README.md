@@ -6,7 +6,7 @@
 
 [下载安装包](https://github.com/allen7wang/hermes-app/releases/tag/v5.0.0) · [用户指南](docs/USER-GUIDE.md) · [更新记录](CHANGELOG.md) · [v5.0.0 验证记录](docs/VALIDATION-v5.0.0.md) · [历史发布记录](docs/RELEASE-v4.0.1.md)
 
-Ubuntu 等桌面环境可使用 [Hermes Web 5.1.0](web/README.md)，通过自定义连接在当前页面把跨会话的消息和笔记整理成临时项目，并在关闭前导出 Markdown。
+Ubuntu 等桌面环境可使用 [Hermes Web 5.2.0](web/README.md)。在自定义连接的「工作台 → 继续草稿」找回不同会话的未发送文字，离线续写后可回到原会话手动发送。草稿仅留在当前页面。
 
 产品定位、竞品与商业化判断见[产品与商业化分析](product-strategy/README.md)。
 

@@ -364,10 +364,22 @@ button.group-row:not(:disabled):hover, a.group-row:hover { background: color-mix
 .msg-head strong { font-size: 13.5px; }
 .msg-head.small { gap: 6px; font-size: 12.5px; font-weight: 650; color: var(--muted); margin-bottom: 6px; }
 .msg-head.small .icon { width: 15px; height: 15px; }
-.msg-copy { opacity: 0; margin-left: auto; }
-.msg-user .msg-copy { position: absolute; left: 18px; bottom: 4px; }
-.msg:hover .msg-copy, .msg-copy:focus-visible { opacity: 1; }
-@media (hover: none) { .msg-copy { opacity: 0.6; } }
+.msg-tools { display: inline-flex; flex: none; align-items: center; gap: 2px; margin-left: auto; }
+.msg-tools .icon-btn { color: var(--muted); }
+.msg-user .msg-tools { margin-top: -3px; }
+.notebook-page h1, .clip-card h2, .clip-preview summary { overflow-wrap: anywhere; }
+.notebook-bar, .clip-card footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.notebook-bar { margin: 16px 0; color: var(--muted); }
+.clip-card { padding: 16px; }
+.clip-card h2 { margin: 3px 0 12px; font-size: 17px; }
+.clip-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.clip-note { margin-top: 12px; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--accent-soft); }
+.clip-note strong { font-size: 12px; }
+.clip-card footer { justify-content: flex-end; margin-top: 12px; }
+.clip-preview { padding: 10px; background: var(--raised); border-radius: 10px; }
+.clip-preview summary { cursor: pointer; }
+.clip-preview .clip-text { max-height: 25vh; overflow: auto; margin-top: 8px; }
+
 .msg-assistant.highlighted { background: var(--accent-soft); border-radius: 16px; padding: 12px; margin: -12px; }
 .msg-tool, .msg-system {
   padding: 12px; border-radius: 14px; border: 1px solid var(--hairline);

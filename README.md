@@ -6,6 +6,8 @@
 
 [下载安装包](https://github.com/allen7wang/hermes-app/releases/tag/v5.0.0) · [用户指南](docs/USER-GUIDE.md) · [更新记录](CHANGELOG.md) · [v5.0.0 验证记录](docs/VALIDATION-v5.0.0.md) · [历史发布记录](docs/RELEASE-v4.0.1.md)
 
+Ubuntu 等桌面环境可使用 [Hermes Web 5.1.0](web/README.md)，在浏览器中把跨会话的消息摘录、笔记整理成项目并导出 Markdown。
+
 产品定位、竞品与商业化判断见[产品与商业化分析](product-strategy/README.md)。
 
 ## 安装模拟器预览版

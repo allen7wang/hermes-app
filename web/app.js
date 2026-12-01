@@ -1,6 +1,6 @@
 /*
  * Hermes Web 5.0: the server side of the iOS app in a browser. Workbench inbox, server sessions,
- * approvals and run state, scheduled jobs, pairing and appearance. Device-local content of the
+ * approvals and run state, scheduled jobs, pairing, appearance and browser-local project notebooks. Content of the
  * iOS app (local conversations, projects, knowledge, message library, drafts, backups) is not here.
  */
 (function () {
@@ -48,6 +48,7 @@
     models: [],
     generation: 0,
     appearance: ["light", "dark"].includes(store.get(KEYS.appearance)) ? store.get(KEYS.appearance) : "system",
+    notebook: null,
     remote: newRemoteState(),
     jobs: newJobsState(),
     conversations: new Map(),
@@ -144,6 +145,7 @@
   function applyConnection() {
     for (const conv of state.conversations.values()) if (conv.abort) conv.abort.abort();
     state.generation++;
+    state.notebook = null;
     state.remote = newRemoteState();
     state.jobs = newJobsState(state.jobs);
     state.conversations = new Map();
@@ -975,7 +977,7 @@
     if (anySending()) { showAlert("暂时无法移除", "回复进行中，停止或完成后即可修改连接。"); return; }
     openModal({
       kind: "confirm", title: `移除“${state.conn.name || Core.hostOf(state.conn.url) || "自定义连接"}”？`,
-      message: "会从这个浏览器删除服务地址和 API 密钥。服务器上的会话与任务会保留。", confirmLabel: "移除", danger: true,
+      message: "会从这个浏览器删除连接设置。本机摘录仍保留，重新添加同一地址后可查看。服务器上的会话与任务会保留。", confirmLabel: "移除", danger: true,
       async onConfirm() {
         store.remove(KEYS.url);
         store.remove(KEYS.key);
@@ -1180,6 +1182,15 @@
     render();
   }
 
+  function downloadMarkdown(text, title) {
+    const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = (title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "hermes") + ".md";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
   async function copyText(text, done = "已复制") {
     try {
       await navigator.clipboard.writeText(text);
@@ -1195,6 +1206,7 @@
     const parts = String(hash || "").replace(/^#\/?/, "").split("/").filter(Boolean);
     const id = parts[1] ? safeDecode(parts[1]) : null;
     switch (parts[0]) {
+      case "notebooks": return { name: "notebooks", project: id };
       case "inbox": return { name: "inbox" };
       case "sessions": return id ? { name: "session", id } : { name: "sessions" };
       case "jobs": return id ? { name: "job", id } : { name: "jobs" };
@@ -1214,6 +1226,7 @@
 
   let previousRoute = null;
   function onRoute() {
+    if (state.modal?.notebook) state.modal = null;
     previousRoute = state.route;
     state.route = parseRoute(location.hash);
     state.menu = null;
@@ -1224,6 +1237,13 @@
   /** Loads what a page needs, like the iOS views do when they appear. */
   function enterRoute() {
     const route = state.route;
+    if (route.name === "notebooks") {
+      state.currentKey = null;
+      if (connectionValid()) loadNotebook();
+      return;
+    }
+    state.notebook = null;
+    if (previousRoute?.name === "notebooks" && connectionValid() && state.connStatus === "unchecked") checkConnection();
     if (previousRoute && previousRoute.name === "session" && route.name !== "session") reloadSessions();
     if (!connectionValid()) return;
     const r = state.remote;
@@ -1258,6 +1278,7 @@
   // ------------------------------------------------------------------ rendering
 
   const ICONS = {
+    book: '<path d="M5 5a2 2 0 0 1 2-2h12v17H7a2 2 0 0 1-2-2V5zM5 18a2 2 0 0 1 2-2h12M9 7h6"/>',
     home: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>',
     chats: '<path d="M4 4.5h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9.5L5.5 18v-3.5H4a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z"/><path d="M20 9a2 2 0 0 1 2 2v5.5a2 2 0 0 1-2 2h-1V21l-3.5-2.5H12"/>',
     jobs: '<rect x="3" y="4.5" width="13" height="13" rx="2"/><path d="M7 3v3M12 3v3M3 9h13"/><circle cx="17.5" cy="17" r="4.5"/><path d="M17.5 15v2.3l1.5 1"/>',
@@ -1379,6 +1400,7 @@
     let view;
     if (!configured) view = settingsView(true);
     else if (split) view = sessionsSplit(route);
+    else if (route.name === "notebooks") view = notebookView();
     else if (route.name === "home") view = homeView();
     else if (route.name === "inbox") view = inboxView();
     else if (route.name === "jobs") view = jobsView();
@@ -1398,7 +1420,7 @@
     const approvals = inboxApprovals().length;
     const name = state.route.name;
     return [
-      { href: "#/", label: "工作台", icon: "home", active: name === "home" || name === "inbox", badge: approvals },
+      { href: "#/", label: "工作台", icon: "home", active: name === "home" || name === "inbox" || name === "notebooks", badge: approvals },
       { href: "#/sessions", label: "对话", icon: "chats", active: name === "sessions" || name === "session" },
       { href: "#/jobs", label: "定时任务", icon: "jobs", active: name === "jobs" || name === "job" },
       { href: "#/settings", label: "设置", icon: "settings", active: name === "settings" }
@@ -1410,6 +1432,7 @@
       case "connected": return { title: "已连接", tone: "success" };
       case "checking": return { title: "检测中", tone: "info" };
       case "offline": return { title: "连接失败", tone: "danger" };
+      case "unchecked": return { title: "本次未检测", tone: "neutral" };
       default: return { title: "未配置", tone: "warning" };
     }
   }
@@ -1460,6 +1483,7 @@
       <section class="section">
         ${sectionTitle("常用")}
         <div class="tiles">
+          <a class="card shortcut" href="#/notebooks">${tile("book", "accent")}<strong>本机摘录本</strong><small>按项目阅读摘录与笔记</small></a>
           <a class="card shortcut" href="#/jobs">${tile("jobs", "info")}<strong>定时任务</strong><small>${jobs.loaded ? `${jobs.list.length} 个 · 运行中 ${running}` : jobs.error && jobs.error.kind === "relayRoute" ? "默认连接暂不支持" : "服务端任务"}</small></a>
           <a class="card shortcut" href="#/inbox">${tile("inbox", "accent")}<strong>收件箱</strong><small>待处理 ${Core.pendingCount(inboxApprovals().length, jobs.list)} · 结果 ${state.outcomes.length}</small></a>
         </div>
@@ -1665,19 +1689,116 @@
     const failed = message.displayKind === "failed_turn";
     const badges = (highlighted ? badge("定位消息", "accent", "search") : "") + (failed ? badge("本轮未执行", "warning", "alert") : "");
     const id = esc(message.id);
-    const copy = `<button class="icon-btn tiny msg-copy" data-act="copy-message" data-id="${id}" aria-label="复制消息" title="复制消息">${icon("copy")}</button>`;
+    const tools = `<span class="msg-tools"><button class="icon-btn tiny" data-act="clip-message" data-id="${id}" aria-label="摘录到项目" title="摘录到项目">${icon("book")}</button><button class="icon-btn tiny" data-act="copy-message" data-id="${id}" aria-label="复制消息" title="复制消息">${icon("copy")}</button></span>`;
     const cls = `msg msg-${kind}${highlighted ? " highlighted" : ""}`;
     if (kind === "user") {
-      return `<div class="${cls}" data-mid="${id}">${badges ? `<div class="msg-badges">${badges}</div>` : ""}<div class="bubble">${esc(message.content)}</div>${copy}</div>`;
+      return `<div class="${cls}" data-mid="${id}">${badges ? `<div class="msg-badges">${badges}</div>` : ""}<div class="bubble">${esc(message.content)}</div>${tools}</div>`;
     }
     if (kind === "assistant") {
-      return `<div class="${cls}" data-mid="${id}"><div class="msg-head">${mark(22)}<strong>Hermes</strong>${badges}${copy}</div><div class="md">${markdown(message.content)}</div></div>`;
+      return `<div class="${cls}" data-mid="${id}"><div class="msg-head">${mark(22)}<strong>Hermes</strong>${badges}${tools}</div><div class="md">${markdown(message.content)}</div></div>`;
     }
     const long = message.content.length > 1600 || message.content.split("\n").length > 24;
     const expanded = conv.expanded.has(message.id);
-    return `<div class="${cls}" data-mid="${id}"><div class="msg-head small">${icon(kind === "tool" ? "wrench" : "gear")}<span class="ellipsis">${esc(Core.roleLabel(message))}</span>${badges}${copy}</div>
+    return `<div class="${cls}" data-mid="${id}"><div class="msg-head small">${icon(kind === "tool" ? "wrench" : "gear")}<span class="ellipsis">${esc(Core.roleLabel(message))}</span>${badges}${tools}</div>
       <div class="compact-body${long && !expanded ? " collapsed" : ""}">${esc(message.content)}</div>
       ${long ? `<button class="link-btn small" data-act="expand" data-id="${id}">${expanded ? "收起" : "展开全部"}</button>` : ""}</div>`;
+  }
+
+  // ---- local project notebooks
+
+  const notebookHref = project => "#/notebooks/" + enc(project);
+
+  async function loadNotebook() {
+    const { project } = state.route;
+    const scope = connKey();
+    const view = { project, loading: true, projects: [], clips: [], error: "" };
+    state.notebook = view;
+    render();
+    try {
+      if (project) view.clips = await HermesNotebooks.entries(scope, project);
+      else view.projects = await HermesNotebooks.projects(scope);
+    } catch (error) {
+      view.error = error.message;
+    } finally {
+      view.loading = false;
+      if (state.notebook === view) render();
+    }
+  }
+
+  function notebookCard(clip) {
+    return `<article class="card clip-card">
+      <header><small>${esc(clip.role)} · ${esc(new Date(clip.savedAt).toLocaleDateString())} 摘录</small><h2>${esc(clip.title)}</h2></header>
+      <div class="clip-text">${esc(clip.content)}</div>
+      ${clip.note ? `<div class="clip-note"><strong>笔记</strong><div class="clip-text">${esc(clip.note)}</div></div>` : ""}
+      <footer><button class="link-btn" data-act="edit-clip" data-id="${clip.id}">编辑笔记与归属</button>
+      <button class="link-btn danger" data-act="delete-clip" data-id="${clip.id}">移除摘录</button></footer>
+    </article>`;
+  }
+
+  function notebookView() {
+    const view = state.notebook;
+    const project = state.route.project;
+    const header = pageHead(project || "本机摘录本",
+      `<button class="icon-btn" data-act="notebook-refresh" aria-label="刷新摘录本">${icon("refresh")}</button>`,
+      project ? "#/notebooks" : "#/");
+    let body;
+    if (!view || view.loading) body = `<p class="muted" role="status">正在读取本机摘录…</p>`;
+    else if (view.error) body = `<p class="feedback bad" role="alert">${esc(view.error)}</p>`;
+    else if (!project) {
+      body = view.projects.length ? `<div class="group">${view.projects.map(item => `<a class="group-row" href="${esc(notebookHref(item.name))}">${tile("book", "accent", 30)}<strong class="grow ellipsis">${esc(item.name)}</strong><span>${item.count} 条摘录</span>${icon("chevronRight")}</a>`).join("")}</div>`
+        : emptyState("book", "还没有项目摘录", "在会话中点消息旁的「摘录到项目」，即可创建第一本。") + `<a class="btn subtle block" href="#/sessions">选择会话</a>`;
+    } else if (!view.clips.length) {
+      body = emptyState("book", "此项目暂无摘录", "移走或删除最后一条摘录后，项目会从列表中消失。");
+    } else {
+      body = `<div class="notebook-bar"><span>${view.clips.length} 条摘录 · 按保存顺序</span><button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button></div>
+        <div class="stack">${view.clips.map(notebookCard).join("")}</div>`;
+    }
+    return `<div class="page notebook-page">${header}<p class="footnote">当前连接 · ${esc(connectionName())} · 保存在此浏览器</p>${body}</div>`;
+  }
+
+  async function clipEditor(source, existing = null) {
+    openModal({ kind: "clip-editor", notebook: true, scope: connKey(), source, existing,
+      project: existing?.project || "", note: existing?.note || "", choices: [] });
+    const modal = state.modal;
+    try {
+      modal.choices = await HermesNotebooks.projects(modal.scope);
+      if (state.modal === modal) {
+        // Preserve a source preview or project name the reader already opened or typed.
+        document.getElementById("clipProjects")?.replaceChildren(...modal.choices.map(item => new Option(item.name, item.name)));
+      }
+    } catch (error) {
+      modal.error = error.message;
+      if (state.modal === modal) render();
+    }
+  }
+
+  function clipForm(modal) {
+    const disabled = modal.busy ? "disabled" : "";
+    return `<form data-form="clip-editor"><h2>${modal.existing ? "编辑项目摘录" : "摘录到项目"}</h2>
+      <p class="footnote">保存文字到此浏览器。同一连接地址换账号后仍可见，同一网站的其他应用也可能读取。</p>
+      <details class="clip-preview"><summary>${esc(modal.source.title)} · ${esc(modal.source.role)} · 查看原文</summary><div class="clip-text">${esc(modal.source.content)}</div></details>
+      <label class="field"><span>项目名称</span><input id="clipProject" value="${esc(modal.project)}" list="clipProjects" maxlength="80" required autofocus autocomplete="off" placeholder="选择或输入新项目" ${disabled}></label>
+      <datalist id="clipProjects">${modal.choices.map(item => `<option value="${esc(item.name)}"></option>`).join("")}</datalist>
+      <label class="field"><span>我的笔记（可选）</span><textarea id="clipNote" rows="3" maxlength="2000" ${disabled}>${esc(modal.note)}</textarea></label>
+      ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
+      <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${disabled}>取消</button>
+      <button type="submit" class="btn primary" ${disabled}>保存摘录</button></div></form>`;
+  }
+
+  async function saveClip(modal) {
+    if (modal.scope !== connKey()) throw new Error("连接已切换，请重新选择消息。");
+    if (modal.existing) await HermesNotebooks.edit(modal.scope, modal.existing, modal.project, modal.note);
+    else await HermesNotebooks.capture(modal.scope, modal.source, modal.project, modal.note);
+    if (state.modal !== modal) return;
+    const project = modal.project.trim();
+    if (modal.existing) {
+      closeModal();
+      go(notebookHref(project));
+    } else openModal({ kind: "clip-saved", notebook: true, project });
+  }
+
+  function selectedClip(el) {
+    return state.notebook?.clips.find(clip => clip.id === Number(el.dataset.id));
   }
 
   function runStatus(conv) {
@@ -1881,6 +2002,14 @@
           <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy ? "disabled" : ""}>取消</button>
           <button type="submit" class="btn primary" ${modal.busy || (modal.required && !modal.value.trim()) ? "disabled" : ""}>${modal.busy ? spinner() : ""}${esc(modal.confirmLabel)}</button></div></form>`;
         break;
+      case "clip-editor":
+        body = clipForm(modal);
+        break;
+      case "clip-saved":
+        body = `<h2>已保存到「${esc(modal.project)}」</h2><div class="modal-actions">
+          <button class="btn subtle" data-act="modal-close" autofocus>继续阅读</button>
+          <a class="btn primary" href="${esc(notebookHref(modal.project))}">打开摘录本</a></div>`;
+        break;
       case "jobEditor":
         body = jobEditorView(modal);
         break;
@@ -2065,6 +2194,35 @@
   }
 
   const actions = {
+    "notebook-refresh": loadNotebook,
+    "clip-message": el => withConv(conv => {
+      const message = conv.visibleMessages.find(item => item.id === el.dataset.id);
+      if (message) clipEditor({ sessionId: conv.activeSessionId, messageId: message.id, title: Core.sessionTitle(conv.session),
+        role: Core.roleLabel(message) + (message.displayKind === "failed_turn" ? "（本轮未执行）" : ""),
+        content: message.content });
+    }),
+    "edit-clip": el => {
+      const clip = selectedClip(el);
+      if (clip) clipEditor(clip, clip);
+    },
+    "delete-clip": el => {
+      const clip = selectedClip(el);
+      if (!clip) return;
+      const scope = connKey();
+      openModal({ kind: "confirm", notebook: true, title: "移除这条本机摘录？", confirmLabel: "移除", danger: true,
+        message: `将从「${clip.project}」移除这份文字快照和笔记。来源会话保留。`,
+        async onConfirm() {
+          const modal = state.modal;
+          await HermesNotebooks.remove(scope, clip);
+          if (state.modal !== modal) return;
+          closeModal();
+          await loadNotebook();
+        } });
+    },
+    "export-notebook": () => {
+      const view = state.notebook;
+      if (view?.clips.length) downloadMarkdown(HermesNotebooks.markdown(view.project, view.clips), view.project);
+    },
     "new-session": newSessionDialog,
     "reload-sessions": reloadSessions,
     "more-sessions": loadMoreSessions,
@@ -2104,12 +2262,7 @@
     "conv-copy": () => withConv((conv) => { state.menu = null; copyText(Core.transcript(Core.sessionTitle(conv.session), conv.visibleMessages), "已复制已加载的记录"); }),
     "conv-download": () => withConv((conv) => {
       state.menu = null;
-      const blob = new Blob([Core.transcript(Core.sessionTitle(conv.session), conv.visibleMessages)], { type: "text/markdown;charset=utf-8" });
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
-      link.download = (Core.sessionTitle(conv.session).replace(/[\\/:*?"<>|]+/g, " ").trim() || "hermes") + ".md";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      downloadMarkdown(Core.transcript(Core.sessionTitle(conv.session), conv.visibleMessages), Core.sessionTitle(conv.session));
       render();
     }),
     "copy-message": (el) => withConv((conv) => {
@@ -2216,6 +2369,7 @@
     if (!form) return;
     event.preventDefault();
     switch (form.dataset.form) {
+      case "clip-editor": runModal(() => saveClip(state.modal)); break;
       case "connection": saveForm(); break;
       case "prompt":
         if (state.modal && (!state.modal.required || state.modal.value.trim())) runModal(() => state.modal.onConfirm(state.modal.value));
@@ -2235,6 +2389,8 @@
     const el = event.target;
     const conv = currentConversation();
     switch (el.id) {
+      case "clipProject": if (state.modal?.kind === "clip-editor") state.modal.project = el.value; return;
+      case "clipNote": if (state.modal?.kind === "clip-editor") state.modal.note = el.value; return;
       case "draft":
         if (!conv) return;
         conv.draft = el.value;
@@ -2349,8 +2505,8 @@
   state.route = parseRoute(location.hash);
   state.outcomes = loadOutcomes();
   if (connectionValid()) {
-    state.connStatus = "checking";
-    checkConnection();
+    if (state.route.name === "notebooks") state.connStatus = "unchecked";
+    else checkConnection();
   }
   enterRoute();
   render();

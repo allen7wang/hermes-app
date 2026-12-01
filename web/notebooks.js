@@ -1,70 +1,8 @@
-/* Explicit local saves only. Records are scoped to the active connection and contain text snapshots. */
+/* The API supplies no verified account ID. Each explicit connection gets a new, document-only
+ * notebook. Never open the historical address-keyed database or persist an identity surrogate. */
 "use strict";
 
 const HermesNotebooks = (() => {
-  function database() {
-    return new Promise((resolve, reject) => {
-      if (!globalThis.indexedDB) {
-        reject(new Error("浏览器未开放本机存储。请允许网站存储后重试。"));
-        return;
-      }
-      const open = indexedDB.open("hermes.project-notebooks", 1);
-      open.onupgradeneeded = () => {
-        const clips = open.result.createObjectStore("clips", { keyPath: "id", autoIncrement: true });
-        clips.createIndex("project", ["scope", "project"]);
-        clips.createIndex("source", ["scope", "project", "sessionId", "messageId"], { unique: true });
-      };
-      open.onsuccess = () => resolve(open.result);
-      open.onerror = () => reject(new Error("无法打开本机摘录本，请检查浏览器的网站存储权限。"));
-    });
-  }
-
-  // Resolve writes only after commit. A failed or conflicting edit leaves the prior snapshot intact.
-  async function transaction(mode, operation) {
-    const db = await database();
-    try {
-      return await new Promise((resolve, reject) => {
-        const tx = db.transaction("clips", mode);
-        let value;
-        let failure;
-        tx.oncomplete = () => resolve(value);
-        tx.onabort = () => {
-          if (failure) reject(failure);
-          else if (tx.error?.name === "ConstraintError") reject(new Error("这条消息已在该项目中。"));
-          else reject(new Error("本机存储操作失败，请检查可用空间或网站存储权限。"));
-        };
-        operation(tx.objectStore("clips"), result => { value = result; }, message => {
-          failure = new Error(message);
-          tx.abort();
-        });
-      });
-    } finally {
-      db.close();
-    }
-  }
-
-  function projects(scope) {
-    return transaction("readonly", (store, done) => {
-      const counts = new Map();
-      const keys = IDBKeyRange.bound([scope], [scope, []]);
-      const cursor = store.index("project").openKeyCursor(keys);
-      cursor.onsuccess = () => {
-        const item = cursor.result;
-        if (!item) { done(Array.from(counts, ([name, count]) => ({ name, count }))); return; }
-        const name = item.key[1];
-        counts.set(name, (counts.get(name) || 0) + 1);
-        item.continue();
-      };
-    });
-  }
-
-  function entries(scope, project) {
-    return transaction("readonly", (store, done) => {
-      const get = store.index("project").getAll([scope, project]);
-      get.onsuccess = () => done(get.result);
-    });
-  }
-
   function fields(project, note) {
     const name = project.trim();
     if (!name || name.length > 80 || /[\x00-\x1f\x7f]/.test(name)) {
@@ -74,37 +12,78 @@ const HermesNotebooks = (() => {
     return { project: name, note };
   }
 
-  function capture(scope, source, project, note) {
-    const values = fields(project, note);
-    if (!source.content.trim() || source.content.length > 100000) {
-      throw new Error("仅可摘录有正文且不超过 100,000 个字符的消息。");
+  function createTemporary() {
+    const clips = new Map();
+    const projectIds = new Map();
+    let nextId = 0;
+
+    function projects() {
+      const counts = new Map();
+      for (const clip of clips.values()) counts.set(clip.project, (counts.get(clip.project) || 0) + 1);
+      return Array.from(counts, ([name, count]) => ({ name, count, id: projectIds.get(name) }));
     }
-    return transaction("readwrite", store => {
-      store.add({
-        scope, ...values, sessionId: source.sessionId, messageId: source.messageId,
-        title: source.title, role: source.role, content: source.content,
-        savedAt: Date.now(), revision: 1
-      });
-    });
-  }
 
-  function change(scope, original, values) {
-    return transaction("readwrite", (store, done, fail) => {
-      const get = store.get(original.id);
-      get.onsuccess = () => {
-        const record = get.result;
-        if (!record || record.scope !== scope || record.revision !== original.revision) {
-          fail("这份摘录已变更。请取消后刷新摘录本，核对最新内容。");
-          return;
+    function bookId(name) {
+      if (!projectIds.has(name)) {
+        // This opaque navigation ID carries no project name and grants no access to another document.
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        projectIds.set(name, Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join(""));
+      }
+      return projectIds.get(name);
+    }
+
+    function prune(name) {
+      if (!Array.from(clips.values()).some(clip => clip.project === name)) projectIds.delete(name);
+    }
+
+    function unique(source, project) {
+      for (const clip of clips.values()) {
+        if (clip !== source && clip.project === project && clip.sessionId === source.sessionId && clip.messageId === source.messageId) {
+          throw new Error("这条消息已在该项目中。");
         }
-        if (values) store.put({ ...record, ...values, revision: record.revision + 1 });
-        else store.delete(record.id);
-      };
-    });
-  }
+      }
+    }
 
-  function edit(scope, original, project, note) {
-    return change(scope, original, fields(project, note));
+    function capture(source, project, note) {
+      const values = fields(project, note);
+      if (!source.content.trim() || source.content.length > 100000) {
+        throw new Error("仅可摘录有正文且不超过 100,000 个字符的消息。");
+      }
+      unique(source, values.project);
+      const projectId = bookId(values.project);
+      const id = ++nextId;
+      clips.set(id, { ...source, ...values, id, savedAt: Date.now() });
+      return projectId;
+    }
+
+    function checkCurrent(clip) {
+      if (!clip || clips.get(clip.id) !== clip) throw new Error("这份摘录已变更，请返回项目重新选择。");
+    }
+
+    function edit(clip, project, note) {
+      checkCurrent(clip);
+      const values = fields(project, note);
+      unique(clip, values.project);
+      const projectId = bookId(values.project);
+      clips.set(clip.id, { ...clip, ...values });
+      prune(clip.project);
+      return projectId;
+    }
+
+    function remove(clip) {
+      checkCurrent(clip);
+      clips.delete(clip.id);
+      prune(clip.project);
+    }
+
+    function project(id) {
+      for (const [name, token] of projectIds) {
+        if (id === token) return { name, clips: Array.from(clips.values()).filter(clip => clip.project === name) };
+      }
+      return null;
+    }
+
+    return { capture, edit, remove, projects, project };
   }
 
   // All original text, including Markdown or HTML from the conversation, stays literal.
@@ -129,5 +108,5 @@ const HermesNotebooks = (() => {
     return parts.join("\n\n") + "\n";
   }
 
-  return { projects, entries, capture, edit, remove: (scope, clip) => change(scope, clip, null), markdown };
+  return { createTemporary, markdown };
 })();

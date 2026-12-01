@@ -48,7 +48,6 @@
     models: [],
     generation: 0,
     appearance: ["light", "dark"].includes(store.get(KEYS.appearance)) ? store.get(KEYS.appearance) : "system",
-    notebook: null,
     remote: newRemoteState(),
     jobs: newJobsState(),
     conversations: new Map(),
@@ -145,7 +144,7 @@
   function applyConnection() {
     for (const conv of state.conversations.values()) if (conv.abort) conv.abort.abort();
     state.generation++;
-    state.notebook = null;
+    resetNotebook();
     state.remote = newRemoteState();
     state.jobs = newJobsState(state.jobs);
     state.conversations = new Map();
@@ -977,7 +976,7 @@
     if (anySending()) { showAlert("暂时无法移除", "回复进行中，停止或完成后即可修改连接。"); return; }
     openModal({
       kind: "confirm", title: `移除“${state.conn.name || Core.hostOf(state.conn.url) || "自定义连接"}”？`,
-      message: "会从这个浏览器删除连接设置。本机摘录仍保留，重新添加同一地址后可查看。服务器上的会话与任务会保留。", confirmLabel: "移除", danger: true,
+      message: "会从这个浏览器删除连接设置并清除本页临时摘录。请先导出需要保留的摘录。服务器上的会话与任务会保留。", confirmLabel: "移除", danger: true,
       async onConfirm() {
         store.remove(KEYS.url);
         store.remove(KEYS.key);
@@ -1239,10 +1238,12 @@
     const route = state.route;
     if (route.name === "notebooks") {
       state.currentKey = null;
-      if (connectionValid()) loadNotebook();
+      if (route.project && !notebook?.project(route.project)) {
+        history.replaceState(null, "", "#/notebooks");
+        route.project = null;
+      }
       return;
     }
-    state.notebook = null;
     if (previousRoute?.name === "notebooks" && connectionValid() && state.connStatus === "unchecked") checkConnection();
     if (previousRoute && previousRoute.name === "session" && route.name !== "session") reloadSessions();
     if (!connectionValid()) return;
@@ -1483,7 +1484,7 @@
       <section class="section">
         ${sectionTitle("常用")}
         <div class="tiles">
-          <a class="card shortcut" href="#/notebooks">${tile("book", "accent")}<strong>本机摘录本</strong><small>按项目阅读摘录与笔记</small></a>
+          <a class="card shortcut" href="#/notebooks">${tile("book", "accent")}<strong>本机摘录本</strong><small>${notebook ? "本页临时摘录与笔记" : "账号身份未验证"}</small></a>
           <a class="card shortcut" href="#/jobs">${tile("jobs", "info")}<strong>定时任务</strong><small>${jobs.loaded ? `${jobs.list.length} 个 · 运行中 ${running}` : jobs.error && jobs.error.kind === "relayRoute" ? "默认连接暂不支持" : "服务端任务"}</small></a>
           <a class="card shortcut" href="#/inbox">${tile("inbox", "accent")}<strong>收件箱</strong><small>待处理 ${Core.pendingCount(inboxApprovals().length, jobs.list)} · 结果 ${state.outcomes.length}</small></a>
         </div>
@@ -1706,23 +1707,28 @@
 
   // ---- local project notebooks
 
-  const notebookHref = project => "#/notebooks/" + enc(project);
+  const notebookHref = id => "#/notebooks/" + enc(id);
+  const temporaryNotice = "当前连接未提供可验证的账号标识。摘录仅在本页本次连接中可用；刷新、离开网页或重新保存连接前，请导出 Markdown。旧版摘录已隔离。";
+  const relayNotice = "工作台中继未提供可验证的账号标识，无法判断何时换号。项目摘录已锁定。";
+  const changedNotice = "连接环境已变化，本页摘录已清除。请刷新后重新开始。";
+  let notebook = null;
+  let notebookNotice = relayNotice;
 
-  async function loadNotebook() {
-    const { project } = state.route;
-    const scope = connKey();
-    const view = { project, loading: true, projects: [], clips: [], error: "" };
-    state.notebook = view;
-    render();
-    try {
-      if (project) view.clips = await HermesNotebooks.entries(scope, project);
-      else view.projects = await HermesNotebooks.projects(scope);
-    } catch (error) {
-      view.error = error.message;
-    } finally {
-      view.loading = false;
-      if (state.notebook === view) render();
+  function resetNotebook() {
+    if (state.modal?.notebook) state.modal = null;
+    notebook = state.conn.mode === "custom" && connectionValid() ? HermesNotebooks.createTemporary() : null;
+    notebookNotice = notebook ? temporaryNotice : relayNotice;
+  }
+
+  function lockNotebook(cleanURL = true) {
+    notebook = null;
+    notebookNotice = changedNotice;
+    if (state.modal?.notebook) state.modal = null;
+    if (state.route.name === "notebooks") {
+      state.route.project = null;
+      if (cleanURL && location.hash !== "#/notebooks") history.replaceState(null, "", "#/notebooks");
     }
+    render();
   }
 
   function notebookCard(clip) {
@@ -1736,46 +1742,33 @@
   }
 
   function notebookView() {
-    const view = state.notebook;
-    const project = state.route.project;
-    const header = pageHead(project || "本机摘录本",
-      `<button class="icon-btn" data-act="notebook-refresh" aria-label="刷新摘录本">${icon("refresh")}</button>`,
-      project ? "#/notebooks" : "#/");
+    const view = notebook?.project(state.route.project);
+    const project = view?.name;
+    const header = pageHead(project || "本机摘录本", "", project ? "#/notebooks" : "#/");
     let body;
-    if (!view || view.loading) body = `<p class="muted" role="status">正在读取本机摘录…</p>`;
-    else if (view.error) body = `<p class="feedback bad" role="alert">${esc(view.error)}</p>`;
+    if (!notebook) body = emptyState("book", "摘录本已锁定", notebookNotice);
     else if (!project) {
-      body = view.projects.length ? `<div class="group">${view.projects.map(item => `<a class="group-row" href="${esc(notebookHref(item.name))}">${tile("book", "accent", 30)}<strong class="grow ellipsis">${esc(item.name)}</strong><span>${item.count} 条摘录</span>${icon("chevronRight")}</a>`).join("")}</div>`
+      const projects = notebook.projects();
+      body = projects.length ? `<div class="group">${projects.map(item => `<a class="group-row" href="${esc(notebookHref(item.id))}">${tile("book", "accent", 30)}<strong class="grow ellipsis">${esc(item.name)}</strong><span>${item.count} 条摘录</span>${icon("chevronRight")}</a>`).join("")}</div>`
         : emptyState("book", "还没有项目摘录", "在会话中点消息旁的「摘录到项目」，即可创建第一本。") + `<a class="btn subtle block" href="#/sessions">选择会话</a>`;
-    } else if (!view.clips.length) {
-      body = emptyState("book", "此项目暂无摘录", "移走或删除最后一条摘录后，项目会从列表中消失。");
+
     } else {
       body = `<div class="notebook-bar"><span>${view.clips.length} 条摘录 · 按保存顺序</span><button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button></div>
         <div class="stack">${view.clips.map(notebookCard).join("")}</div>`;
     }
-    return `<div class="page notebook-page">${header}<p class="footnote">当前连接 · ${esc(connectionName())} · 保存在此浏览器</p>${body}</div>`;
+    return `<div class="page notebook-page">${header}${notebook ? `<p class="footnote">${esc(notebookNotice)}</p>` : ""}${body}</div>`;
   }
 
-  async function clipEditor(source, existing = null) {
-    openModal({ kind: "clip-editor", notebook: true, scope: connKey(), source, existing,
-      project: existing?.project || "", note: existing?.note || "", choices: [] });
-    const modal = state.modal;
-    try {
-      modal.choices = await HermesNotebooks.projects(modal.scope);
-      if (state.modal === modal) {
-        // Preserve a source preview or project name the reader already opened or typed.
-        document.getElementById("clipProjects")?.replaceChildren(...modal.choices.map(item => new Option(item.name, item.name)));
-      }
-    } catch (error) {
-      modal.error = error.message;
-      if (state.modal === modal) render();
-    }
+  function clipEditor(source, existing = null) {
+    if (!notebook) { showAlert("摘录本已锁定", notebookNotice); return; }
+    openModal({ kind: "clip-editor", notebook: true, workspace: notebook, source, existing,
+      project: existing?.project || "", note: existing?.note || "", choices: notebook.projects() });
   }
 
   function clipForm(modal) {
     const disabled = modal.busy ? "disabled" : "";
     return `<form data-form="clip-editor"><h2>${modal.existing ? "编辑项目摘录" : "摘录到项目"}</h2>
-      <p class="footnote">保存文字到此浏览器。同一连接地址换账号后仍可见，同一网站的其他应用也可能读取。</p>
+      <p class="footnote">${esc(temporaryNotice)}</p>
       <details class="clip-preview"><summary>${esc(modal.source.title)} · ${esc(modal.source.role)} · 查看原文</summary><div class="clip-text">${esc(modal.source.content)}</div></details>
       <label class="field"><span>项目名称</span><input id="clipProject" value="${esc(modal.project)}" list="clipProjects" maxlength="80" required autofocus autocomplete="off" placeholder="选择或输入新项目" ${disabled}></label>
       <datalist id="clipProjects">${modal.choices.map(item => `<option value="${esc(item.name)}"></option>`).join("")}</datalist>
@@ -1785,20 +1778,18 @@
       <button type="submit" class="btn primary" ${disabled}>保存摘录</button></div></form>`;
   }
 
-  async function saveClip(modal) {
-    if (modal.scope !== connKey()) throw new Error("连接已切换，请重新选择消息。");
-    if (modal.existing) await HermesNotebooks.edit(modal.scope, modal.existing, modal.project, modal.note);
-    else await HermesNotebooks.capture(modal.scope, modal.source, modal.project, modal.note);
-    if (state.modal !== modal) return;
-    const project = modal.project.trim();
+  function saveClip(modal) {
+    if (!notebook || modal.workspace !== notebook) throw new Error(changedNotice);
+    const projectId = modal.existing ? notebook.edit(modal.existing, modal.project, modal.note)
+      : notebook.capture(modal.source, modal.project, modal.note);
     if (modal.existing) {
       closeModal();
-      go(notebookHref(project));
-    } else openModal({ kind: "clip-saved", notebook: true, project });
+      go(notebookHref(projectId));
+    } else openModal({ kind: "clip-saved", notebook: true, project: modal.project.trim(), projectId });
   }
 
   function selectedClip(el) {
-    return state.notebook?.clips.find(clip => clip.id === Number(el.dataset.id));
+    return notebook?.project(state.route.project)?.clips.find(clip => clip.id === Number(el.dataset.id));
   }
 
   function runStatus(conv) {
@@ -1971,6 +1962,7 @@
       <p class="footnote">服务根路径、以 /v1 结尾的地址和 Profile 路径都可以，例如 https://example.com/p/work/v1。</p>
       ${form.feedback ? `<p class="feedback ${form.ok ? "ok" : "bad"}" role="status">${icon(form.ok ? "checkCircle" : "alert")}<span>${esc(form.feedback)}</span></p>` : ""}
       ${form.models.length ? `<div class="model-list">${form.models.slice(0, 12).map((name) => `<span class="chip small">${esc(name)}</span>`).join("")}</div>` : ""}
+      ${notebook?.projects().length ? `<p class="footnote warning-text">保存连接将清除本页临时摘录。需要保留时请先回到摘录本导出 Markdown。</p>` : ""}
       <div class="form-actions">
         ${connectionValid() ? `<button type="button" class="btn subtle" data-act="cancel-form">取消</button>` : ""}
         <button type="button" class="btn subtle" data-act="test-form" ${form.busy ? "disabled" : ""}>${form.busy ? spinner() : ""}测试连接</button>
@@ -2006,9 +1998,9 @@
         body = clipForm(modal);
         break;
       case "clip-saved":
-        body = `<h2>已保存到「${esc(modal.project)}」</h2><div class="modal-actions">
+        body = `<h2>已摘录到本页「${esc(modal.project)}」</h2><div class="modal-actions">
           <button class="btn subtle" data-act="modal-close" autofocus>继续阅读</button>
-          <a class="btn primary" href="${esc(notebookHref(modal.project))}">打开摘录本</a></div>`;
+          <a class="btn primary" href="${esc(notebookHref(modal.projectId))}">打开摘录本</a></div>`;
         break;
       case "jobEditor":
         body = jobEditorView(modal);
@@ -2194,7 +2186,6 @@
   }
 
   const actions = {
-    "notebook-refresh": loadNotebook,
     "clip-message": el => withConv(conv => {
       const message = conv.visibleMessages.find(item => item.id === el.dataset.id);
       if (message) clipEditor({ sessionId: conv.activeSessionId, messageId: message.id, title: Core.sessionTitle(conv.session),
@@ -2208,20 +2199,19 @@
     "delete-clip": el => {
       const clip = selectedClip(el);
       if (!clip) return;
-      const scope = connKey();
+      const workspace = notebook;
       openModal({ kind: "confirm", notebook: true, title: "移除这条本机摘录？", confirmLabel: "移除", danger: true,
         message: `将从「${clip.project}」移除这份文字快照和笔记。来源会话保留。`,
-        async onConfirm() {
-          const modal = state.modal;
-          await HermesNotebooks.remove(scope, clip);
-          if (state.modal !== modal) return;
+        onConfirm() {
+          if (!notebook || notebook !== workspace) throw new Error(changedNotice);
+          notebook.remove(clip);
           closeModal();
-          await loadNotebook();
+          if (!notebook.project(state.route.project)) go("#/notebooks");
         } });
     },
     "export-notebook": () => {
-      const view = state.notebook;
-      if (view?.clips.length) downloadMarkdown(HermesNotebooks.markdown(view.project, view.clips), view.project);
+      const view = notebook?.project(state.route.project);
+      if (view?.clips.length) downloadMarkdown(HermesNotebooks.markdown(view.name, view.clips), view.name);
     },
     "new-session": newSessionDialog,
     "reload-sessions": reloadSessions,
@@ -2493,6 +2483,16 @@
 
   document.addEventListener("visibilitychange", updatePoller);
   window.addEventListener("hashchange", onRoute);
+  // Invalidate on a config notification, without reading the old or new credential values.
+  window.addEventListener("storage", event => {
+    if (event.storageArea === localStorage && (event.key === null || [KEYS.mode, KEYS.url, KEYS.name, KEYS.key].includes(event.key))) {
+      lockNotebook();
+    }
+  });
+  window.addEventListener("pagehide", () => lockNotebook(false));
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) lockNotebook();
+  });
 
   // Closing the page ends open streams, and the server then stops those runs.
   window.addEventListener("beforeunload", (event) => {
@@ -2501,6 +2501,7 @@
 
   // ------------------------------------------------------------------ start
 
+  resetNotebook();
   applyAppearance();
   state.route = parseRoute(location.hash);
   state.outcomes = loadOutcomes();

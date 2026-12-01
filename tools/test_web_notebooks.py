@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the project notebook browser regression with local Chrome, two mock gateways and disposable storage."""
+"""Run the project notebook browser regression with local Chrome, one mock gateway with two synthetic accounts and disposable storage."""
 import json
 import os
 from pathlib import Path
@@ -22,8 +22,7 @@ def main():
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
     if not chrome:
         raise SystemExit("Chrome or Chromium required for the notebook UI regression")
-    mocks = [protocol_test.MockHermes().start() for _ in range(2)]
-    bases = [mock.base for mock in mocks]
+    mock = protocol_test.MockHermes().start()
     complete = threading.Event()
     result = {}
     proxy_calls = []
@@ -36,8 +35,8 @@ def main():
         def do_GET(self):
             if self.path == "/__test__":
                 html = ('<!doctype html><meta charset="utf-8"><iframe id="ui" src="/" '
-                        'style="width:1280px;height:840px"></iframe><script>const bases = '
-                        + json.dumps(bases) + ';</script><script src="/__test__.js"></script>')
+                        'style="width:1280px;height:840px"></iframe><script>const gateway = '
+                        + json.dumps(mock.base) + ';</script><script src="/__test__.js"></script>')
                 data = html.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html;charset=utf-8")
@@ -51,15 +50,22 @@ def main():
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+            elif self.path == "/__relay__":
+                data = (WEB / "index.html").read_text().replace("<head>", '<head><meta name="hermes-workbench-url" content="' + mock.base + '">').encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html;charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
             elif self.path == "/__calls__":
-                self._json(200, len(proxy_calls))
+                self._json(200, len(proxy_calls) + len(mock.log))
             else:
                 super().do_GET()
 
         def _proxy(self):
             proxy_calls.append((self.command, urlsplit(self.path).path))
-            if blocked or self.command != "GET" or self.headers.get("X-Hermes-Base") not in bases:
-                self._json(503, {"error": "fixture allows reads from the two test gateways only"})
+            if blocked or self.command != "GET" or self.headers.get("X-Hermes-Base") != mock.base:
+                self._json(503, {"error": "fixture allows reads from the test gateway only"})
                 return
             super()._proxy()
 
@@ -67,6 +73,11 @@ def main():
             nonlocal blocked
             if self.path in ("/__offline__", "/__online__"):
                 blocked = self.path == "/__offline__"
+                self._json(200, {})
+            elif self.path == "/__account_b__":
+                with mock.lock:
+                    mock.key = "mock-account-b"
+                    mock.messages["s_weekly"][1]["content"] = "仅合成账号乙的回复"
                 self._json(200, {})
             elif self.path == "/__result__":
                 result.update(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
@@ -76,6 +87,7 @@ def main():
                 super().do_POST()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    mock.relay_origins.add(f"http://127.0.0.1:{server.server_port}")
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -102,7 +114,7 @@ def main():
                     export = files[0].read_text()
                     for value in result["exportText"]:
                         assert value in export, f"Missing exported text: {value}"
-                    assert "mock-key" not in export and all(base not in export for base in bases)
+                    assert "mock-key" not in export and "mock-account-b" not in export and mock.base not in export
                     assert all(method == "GET" for method, _ in proxy_calls), proxy_calls
                     for detail in result["passed"]:
                         print("PASS", detail)
@@ -113,8 +125,7 @@ def main():
     finally:
         server.shutdown()
         server.server_close()
-        for mock in mocks:
-            mock.stop()
+        mock.stop()
 
 
 if __name__ == "__main__":

@@ -86,17 +86,7 @@ const HermesNotebooks = (() => {
     return { capture, edit, remove, projects, project };
   }
 
-  // All original text, including Markdown or HTML from the conversation, stays literal.
-  function literal(text) {
-    let width = 3;
-    for (const run of text.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1);
-    const fence = "`".repeat(width);
-    return [fence + "text", text, fence].join("\n");
-  }
-
-  function heading(text) {
-    return text.replace(/\s+/g, " ").replace(/[\\`*_{}[\]()<>#!|~&]/g, "\\$&");
-  }
+  const { markdownLiteral: literal, markdownHeading: heading } = window.HermesCore;
 
   function markdown(project, clips) {
     const parts = ["# " + heading(project)];

@@ -523,6 +523,18 @@ button.group-row:not(:disabled):hover, a.group-row:hover { background: color-mix
 .form-actions, .modal-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .modal-actions label.btn { cursor: pointer; }
 
+/* Selected message export */
+.export-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 8px; }
+.export-status span { flex: 1 1 auto; color: var(--muted); font-size: 13px; }
+.export-options, .export-preview { max-height: 42dvh; overflow: auto; overscroll-behavior: contain; }
+.export-row { display: flex; align-items: flex-start; gap: 12px; padding: 9px 4px; cursor: pointer; }
+.export-row + .export-row { border-top: 1px solid var(--hairline); }
+.export-row input { margin-top: 4px; accent-color: var(--accent); }
+.export-row small { color: var(--muted); overflow-wrap: anywhere; }
+.export-row strong { overflow-wrap: anywhere; }
+.export-preview { padding: 12px; background: var(--raised); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.modal .footnote + .search { margin-top: 12px; }
+
 /* ------------------------------------------------------------------ dialogs */
 
 .modal-backdrop {

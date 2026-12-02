@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the project notebook browser regression with local Chrome, one mock gateway with two synthetic accounts and disposable storage."""
+"""Run a Web workspace regression in local Chrome with a synthetic gateway and disposable storage."""
 import json
 import os
 from pathlib import Path
@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -26,6 +27,8 @@ def main(suite="notebooks"):
     if not chrome:
         raise SystemExit("Chrome or Chromium required for the notebook UI regression")
     mock = protocol_test.MockHermes().start()
+    if suite == "exports":
+        mock.messages["s_release"][4]["content"] += "\n\n" + "甲" * 180 + "全文定位🎯\n<em>字面文本</em>\n`````\n末行\n"
     allow_stream = threading.Event()
     allow_stream.set()
     complete = threading.Event()
@@ -126,13 +129,28 @@ def main(suite="notebooks"):
                         raise RuntimeError(f"Browser test timed out. Mock reads: {proxy_calls}")
                     if "error" in result:
                         raise AssertionError(result["error"])
-                    files = list(downloads.glob("*.md"))
+                    # Chrome can finish a small local download after the browser has reported success.
+                    expected_files = 0 if suite == "drafts" else 1
+                    for _ in range(100):
+                        files = list(downloads.glob("*.md"))
+                        if len(files) >= expected_files:
+                            break
+                        time.sleep(0.05)
                     if suite == "notebooks":
                         assert len(files) == 1, list(downloads.iterdir())
                         export = files[0].read_text()
                         for value in result["exportText"]:
                             assert value in export, f"Missing exported text: {value}"
                         assert "mock-key" not in export and "mock-account-b" not in export and mock.base not in export
+                    elif suite == "exports":
+                        assert len(files) == 1 and files[0].name == "项目发布复盘 - 所选消息.md", files
+                        assert files[0].read_bytes() == result["preview"].encode("utf-8"), "download differs from reviewed text"
+                        assert "mock-key" not in result["preview"] and mock.base not in result["preview"]
+                    elif suite == "transcript":
+                        assert len(files) == 1 and files[0].name == "项目发布复盘.md", files
+                        full = files[0].read_text()
+                        assert "On branch release/5.0" in full and "顺便推送发布分支。" in full
+                        assert "会话已压缩" in full and "You are Hermes." not in full
                     else:
                         assert not files, files
                     assert [call for call in proxy_calls if call[0] != "GET"] == [("POST", stream_path)] * len(expected_inputs)
@@ -142,6 +160,10 @@ def main(suite="notebooks"):
                         print("PASS", detail)
                     if suite == "notebooks":
                         print("PASS downloaded Markdown contains both sources, full text and notes")
+                    elif suite == "exports":
+                        print("PASS selected UTF-8 download matches preview byte for byte")
+                    elif suite == "transcript":
+                        print("PASS original full transcript downloads in a fresh browser profile")
                     else:
                         print("PASS only the four explicit sends reached the synthetic gateway, once each")
                 finally:

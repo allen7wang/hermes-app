@@ -394,6 +394,7 @@
     if (!id || id === conv.activeSessionId) return;
     const draft = conv.drafts.get(conv.activeSessionId);
     conv.drafts.delete(conv.activeSessionId);
+    if (state.modal?.kind === "message-export" && state.modal.conversation === conv) state.modal = null;
     conv.activeSessionId = id;
     if (draft) {
       const existing = conv.drafts.get(id);
@@ -1671,6 +1672,7 @@
           ${menuOpen ? `<div class="menu right" role="menu">
             <button role="menuitem" data-act="conv-rename" ${busy ? "disabled" : ""}>${icon("pencil")}重命名</button>
             <button role="menuitem" data-act="conv-copy" ${visible.length ? "" : "disabled"}>${icon("copy")}复制已加载的记录</button>
+            <button role="menuitem" data-act="select-export" ${visible.length ? "" : "disabled"}>${icon("download")}选取消息导出…</button>
             <button role="menuitem" data-act="conv-download" ${visible.length ? "" : "disabled"}>${icon("download")}下载记录（Markdown）</button>
             <button role="menuitem" class="danger" data-act="conv-delete" ${busy ? "disabled" : ""}>${icon("trash")}删除服务端会话</button>
           </div>` : ""}</div>
@@ -1723,6 +1725,58 @@
     return `<div class="${cls}" data-mid="${id}"><div class="msg-head small">${icon(kind === "tool" ? "wrench" : "gear")}<span class="ellipsis">${esc(Core.roleLabel(message))}</span>${badges}${tools}</div>
       <div class="compact-body${long && !expanded ? " collapsed" : ""}">${esc(message.content)}</div>
       ${long ? `<button class="link-btn small" data-act="expand" data-id="${id}">${expanded ? "收起" : "展开全部"}</button>` : ""}</div>`;
+  }
+
+  // ---- selected message export
+
+  function openMessageExport(conv) {
+    if (!localWorkspaceEnabled) {
+      showAlert("选取导出已锁定", state.conn.mode === "default" ? "工作台中继未提供可验证的账号标识。" : "连接环境已变化，请刷新后重新开始。");
+      return;
+    }
+    const messages = conv.visibleMessages;
+    if (!messages.length) return;
+    scrollMemory.delete("export-options");
+    openModal({ kind: "message-export", localOnly: true, conversation: conv, sessionId: conv.activeSessionId,
+      title: Core.sessionTitle(conv.session), hasOlder: conv.hasOlder,
+      rows: messages.map((message, index) => ({ index, message, label: Core.exportRole(message), snippet: Core.snippet(message.content) })),
+      selected: new Set(), query: "", preview: null });
+  }
+
+  function exportMatches(modal) {
+    return modal.rows.filter(row => Core.matches(modal.query, [row.label, row.message.content]));
+  }
+
+  function messageExportView(modal) {
+    if (modal.preview !== null) {
+      return `<h2 id="exportHeading" tabindex="-1">核对导出内容</h2><p class="footnote">${modal.selected.size} 条消息 · 按会话顺序</p>
+        <pre class="export-preview" tabindex="0" aria-label="Markdown 文件全文">${esc(modal.preview)}</pre>
+        <div class="modal-actions"><button class="btn subtle" data-act="export-back">返回选择</button>
+        <button class="btn primary" data-act="export-download">${icon("download")}下载 Markdown</button></div>`;
+    }
+    const matches = exportMatches(modal);
+    const shownSelected = matches.filter(row => modal.selected.has(row.index)).length;
+    const hidden = modal.selected.size - shownSelected;
+    return `<h2>选取消息导出</h2><p class="modal-text">${esc(modal.title)}</p>
+      <p class="footnote">已加载 ${modal.rows.length} 条可见消息${modal.hasOlder ? "。导出更早的消息需先返回会话加载" : ""}。</p>
+      <label class="search">${icon("search")}<input id="exportQuery" type="search" autocomplete="off" autofocus
+        aria-label="筛选角色或正文" placeholder="筛选角色或正文" value="${esc(modal.query)}"></label>
+      <div class="export-status"><span role="status">已选 ${modal.selected.size} 条${hidden ? ` · ${hidden} 条在筛选外` : ""}</span>
+        <button class="link-btn" data-act="export-select-matches" ${matches.length === shownSelected ? "disabled" : ""}>选中当前 ${matches.length} 条</button>
+        <button class="link-btn" data-act="export-clear" ${modal.selected.size ? "" : "disabled"}>清空选择</button></div>
+      <div class="export-options" data-scroll="export-options">${matches.map(row => `<label class="export-row">
+        <input id="exportRow-${row.index}" type="checkbox" data-export-index="${row.index}" ${modal.selected.has(row.index) ? "checked" : ""}>
+        <span class="grow"><strong>${row.index + 1}. ${esc(row.label)}</strong><small class="clamp-2">${esc(row.snippet)}</small></span>
+      </label>`).join("") || `<p class="footnote">没有匹配的消息。</p>`}</div>
+      <div class="modal-actions"><button class="btn subtle" data-act="modal-close">取消</button>
+      <button class="btn primary" data-act="export-review" ${modal.selected.size ? "" : "disabled"}>预览所选内容</button></div>`;
+  }
+
+  function currentMessageExport() {
+    const modal = state.modal;
+    const conv = currentConversation();
+    return localWorkspaceEnabled && modal?.kind === "message-export" && modal.conversation === conv &&
+      modal.sessionId === conv?.activeSessionId ? modal : null;
   }
 
   // ---- local text drafts
@@ -2100,6 +2154,9 @@
           <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy ? "disabled" : ""}>取消</button>
           <button type="submit" class="btn primary" ${modal.busy || (modal.required && !modal.value.trim()) ? "disabled" : ""}>${modal.busy ? spinner() : ""}${esc(modal.confirmLabel)}</button></div></form>`;
         break;
+      case "message-export":
+        body = messageExportView(modal);
+        break;
       case "draft-editor":
         body = `<form data-form="draft-editor"><h2>续写草稿</h2>
           <label class="field"><span>${esc(modal.title)}</span><textarea id="draftEditor" rows="7" autocomplete="off" autofocus>\n${esc(modal.value)}</textarea></label>
@@ -2146,7 +2203,7 @@
         break;
       default: break;
     }
-    return `<div class="modal-backdrop" data-act="modal-backdrop"><div class="modal${modal.kind === "jobEditor" ? " wide" : ""}" role="dialog" aria-modal="true">${body}</div></div>`;
+    return `<div class="modal-backdrop" data-act="modal-backdrop"><div class="modal${["jobEditor", "message-export"].includes(modal.kind) ? " wide" : ""}" role="dialog" aria-modal="true">${body}</div></div>`;
   }
 
   function jobEditorView(modal) {
@@ -2302,7 +2359,7 @@
     "clip-message": el => withConv(conv => {
       const message = conv.visibleMessages.find(item => item.id === el.dataset.id);
       if (message) clipEditor({ sessionId: conv.activeSessionId, messageId: message.id, title: Core.sessionTitle(conv.session),
-        role: Core.roleLabel(message) + (message.displayKind === "failed_turn" ? "（本轮未执行）" : ""),
+        role: Core.exportRole(message),
         content: message.content });
     }),
     "edit-clip": el => {
@@ -2364,6 +2421,40 @@
     latest: () => withConv((conv) => { conv.follow = true; conv.highlight = null; render(); }),
     "conv-rename": () => withConv(renameDialog),
     "conv-delete": () => withConv(deleteDialog),
+    "select-export": () => withConv(openMessageExport),
+    "export-select-matches": () => {
+      const modal = currentMessageExport();
+      if (!modal || modal.preview !== null) return;
+      for (const row of exportMatches(modal)) modal.selected.add(row.index);
+      render();
+    },
+    "export-clear": () => {
+      const modal = currentMessageExport();
+      if (!modal || modal.preview !== null) return;
+      modal.selected.clear();
+      render();
+    },
+    "export-review": () => {
+      const modal = currentMessageExport();
+      if (!modal?.selected.size) return;
+      const messages = modal.rows.filter(row => modal.selected.has(row.index)).map(row => row.message);
+      modal.preview = Core.selectedTranscript(modal.title, messages);
+      render();
+      document.getElementById("exportHeading")?.focus();
+    },
+    "export-back": () => {
+      const modal = currentMessageExport();
+      if (!modal) return;
+      modal.preview = null;
+      render();
+      document.getElementById("exportQuery")?.focus();
+    },
+    "export-download": () => {
+      const modal = currentMessageExport();
+      if (!modal?.preview) return;
+      downloadMarkdown(modal.preview, modal.title + " - 所选消息");
+      closeModal();
+    },
     "conv-copy": () => withConv((conv) => { state.menu = null; copyText(Core.transcript(Core.sessionTitle(conv.session), conv.visibleMessages), "已复制已加载的记录"); }),
     "conv-download": () => withConv((conv) => {
       state.menu = null;
@@ -2495,6 +2586,16 @@
     const el = event.target;
     const conv = currentConversation();
     switch (el.id) {
+      case "exportQuery": {
+        const modal = currentMessageExport();
+        if (modal) {
+          modal.query = el.value;
+          const list = app.querySelector(".export-options");
+          if (list) list.scrollTop = 0;
+          scheduleRender();
+        }
+        return;
+      }
       case "draftQuery": if (localWorkspaceEnabled) { draftQuery = el.value; scheduleRender(); } return;
       case "draftEditor": if (state.modal?.kind === "draft-editor") state.modal.value = el.value; return;
       case "clipProject": if (state.modal?.kind === "clip-editor") state.modal.project = el.value; return;
@@ -2538,7 +2639,14 @@
 
   document.addEventListener("change", (event) => {
     const el = event.target;
-    if (el.id === "appearance") {
+    if (el.hasAttribute("data-export-index")) {
+      const modal = currentMessageExport();
+      const index = Number(el.dataset.exportIndex);
+      if (!modal || modal.preview !== null || !modal.rows[index]) return;
+      if (el.checked) modal.selected.add(index);
+      else modal.selected.delete(index);
+      render();
+    } else if (el.id === "appearance") {
       state.appearance = el.value;
       if (el.value === "system") store.remove(KEYS.appearance); else store.set(KEYS.appearance, el.value);
       applyAppearance();

@@ -11,7 +11,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const VERSION = "5.2.0";
+  const VERSION = "5.3.0";
 
   // ---------------------------------------------------------------- text helpers
 
@@ -267,6 +267,31 @@
 
   function transcript(title, messages) {
     return `# ${title}\n\n` + messages.map((message) => `## ${roleLabel(message)}\n\n${message.content}`).join("\n\n");
+  }
+
+  // All original text, including Markdown or HTML from the conversation, stays literal.
+  function markdownLiteral(text) {
+    let width = 3;
+    for (const run of text.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1);
+    const fence = "`".repeat(width);
+    return [fence + "text", text, fence].join("\n");
+  }
+
+  function markdownHeading(text) {
+    return text.replace(/\s+/g, " ").replace(/[\\`*_{}[\]()<>#!|~&]/g, "\\$&");
+  }
+
+  function exportRole(message) {
+    return roleLabel(message) + (message.displayKind === "failed_turn" ? "（本轮未执行）" : "");
+  }
+
+  // The picker supplies its reviewed messages in timeline order.
+  function selectedTranscript(title, messages) {
+    const parts = ["# " + markdownHeading(title)];
+    for (const message of messages) {
+      parts.push("## " + markdownHeading(exportRole(message)), markdownLiteral(message.content));
+    }
+    return parts.join("\n\n") + "\n";
   }
 
   // ---------------------------------------------------------------- scheduled jobs
@@ -1438,6 +1463,7 @@
     HermesError, errors, RELAY_ROUTES, relayAllows, routeLabel,
     normalizeSession, sessionTitle, mergeSessions, mergePinned, filterSessions,
     redactInlineImages, normalizeMessage, messageIsVisible, normalizeMessagePage, roleLabel, rowKind, transcript,
+    markdownLiteral, markdownHeading, exportRole, selectedTranscript,
     normalizeJob, jobIsPaused, jobNeedsAttention, jobLastStatusLabel, jobEditableSchedule, jobStatusLabel,
     JOB_FILTERS, jobFilter, jobStatusTone, filterJobs, jobOverview, dedupeJobs, jobCopyDraft,
     jobEditorFields, jobEditorCanSave, jobIsRunning, jobIsAttention, pendingCount,

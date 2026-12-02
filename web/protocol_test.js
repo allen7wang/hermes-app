@@ -50,6 +50,17 @@ function job(fields) {
 const JPEG = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/yQALCAABAAEBAREA/8wABgAQEAX/2gAIAQEAAD8A0s8g/9k=";
 
 async function logicChecks() {
+  await check("selected transcript retains literal message boundaries and failed-turn labels", () => {
+    const body = "\n <b>字面</b>\n`````\n末尾\n";
+    const rows = [
+      Core.normalizeMessage({ role: "user", content: [{ type: "image_url" }, { text: "图像说明" }] }),
+      Core.normalizeMessage({ role: "assistant", display_kind: "failed_turn", content: body }),
+      Core.normalizeMessage({ role: "tool", tool_name: "#工具\n[甲]", content: "  " })
+    ];
+    const expected = ["# 甲 \\#1", "## 我", "```text\n[图片]\n图像说明\n```", "## Hermes（本轮未执行）",
+      "``````text\n" + body + "\n``````", "## \\#工具 \\[甲\\]", "```text\n  \n```"].join("\n\n") + "\n";
+    assert.equal(Core.selectedTranscript("甲\n#1", rows), expected);
+  });
   await check("address rules match serve.py", () => {
     const cases = [
       ["https://evil.com?x=1", null], ["http://8.8.8.8", null], ["http://example.com", null],

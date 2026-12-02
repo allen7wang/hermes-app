@@ -989,7 +989,7 @@
     if (anySending()) { showAlert("暂时无法移除", "回复进行中，停止或完成后即可修改连接。"); return; }
     openModal({
       kind: "confirm", title: `移除“${state.conn.name || Core.hostOf(state.conn.url) || "自定义连接"}”？`,
-      message: "会从这个浏览器删除连接设置并清除本页临时摘录和文字草稿。请先导出需要保留的摘录。服务器上的会话与任务会保留。", confirmLabel: "移除", danger: true,
+      message: "会从这个浏览器删除连接设置并清除本页项目材料和文字草稿。请先导出需要保留的项目材料。服务器上的会话与任务会保留。", confirmLabel: "移除", danger: true,
       async onConfirm() {
         store.remove(KEYS.url);
         store.remove(KEYS.key);
@@ -1506,9 +1506,9 @@
       <section class="section">
         ${sectionTitle("常用")}
         <div class="tiles">
-          <a class="card shortcut" href="#/search">${tile("search", "accent")}<strong>本页检索</strong><small>${localWorkspaceEnabled ? "查找摘录、笔记和草稿" : "账号身份未验证"}</small></a>
+          <a class="card shortcut" href="#/search">${tile("search", "accent")}<strong>本页检索</strong><small>${localWorkspaceEnabled ? "查找项目材料和草稿" : "账号身份未验证"}</small></a>
           <a class="card shortcut" href="#/drafts">${tile("pencil", "accent")}<strong>继续草稿</strong><small>${localWorkspaceEnabled ? draftCountLabel() : "账号身份未验证"}</small></a>
-          <a class="card shortcut" href="#/notebooks">${tile("book", "accent")}<strong>本机摘录本</strong><small>${notebook ? "本页临时摘录与笔记" : "账号身份未验证"}</small></a>
+          <a class="card shortcut" href="#/notebooks">${tile("book", "accent")}<strong>本机摘录本</strong><small>${notebook ? "项目摘录与手写资料" : "账号身份未验证"}</small></a>
           <a class="card shortcut" href="#/jobs">${tile("jobs", "info")}<strong>定时任务</strong><small>${jobs.loaded ? `${jobs.list.length} 个 · 运行中 ${running}` : jobs.error && jobs.error.kind === "relayRoute" ? "默认连接暂不支持" : "服务端任务"}</small></a>
           <a class="card shortcut" href="#/inbox">${tile("inbox", "accent")}<strong>收件箱</strong><small>待处理 ${Core.pendingCount(inboxApprovals().length, jobs.list)} · 结果 ${state.outcomes.length}</small></a>
         </div>
@@ -1785,9 +1785,9 @@
   // ---- read-only search over this document's local workspace
 
   function* workspaceRecords() {
-    for (const clip of notebook.allClips()) {
-      yield { kind: "clip", key: "clip:" + clip.id, title: clip.title, project: clip.project,
-        role: clip.role, note: clip.note, text: clip.content };
+    for (const item of notebook.allItems()) {
+      yield { kind: item.kind, key: item.kind + ":" + item.id, title: item.title, project: item.project,
+        role: item.role, note: item.note, text: item.content };
     }
     for (const [id, entry] of visibleDrafts()) {
       yield { kind: "draft", key: "draft:" + id, title: draftTitle(id, entry), text: entry.text };
@@ -1797,7 +1797,9 @@
   function workspaceResult(hit, index, reading) {
     const { record, field, before, match, after } = hit;
     const expanded = record.key === reading;
-    const source = record.kind === "clip" ? `项目摘录 · ${record.project} · ${record.role}` : "未发送草稿";
+    let source = "未发送草稿";
+    if (record.kind === "document") source = `手写资料 · ${record.project}`;
+    if (record.kind === "clip") source = `项目摘录 · ${record.project} · ${record.role}`;
     return `<article class="card workspace-result" data-kind="${record.kind}">
       <button class="result-toggle" id="workspaceHit-${index}" data-act="workspace-read" data-key="${esc(record.key)}" aria-expanded="${expanded}">
         <small>${esc(source)}</small><strong>${esc(record.title)}</strong>
@@ -1816,13 +1818,14 @@
       return `<div class="page workspace-search">${header}${emptyState("search", "本页检索已锁定", reason)}</div>`;
     }
     const search = `<label class="search">${icon("search")}<input type="search" id="workspaceQuery" value="${esc(route.query)}"
-      autocomplete="off" aria-label="检索本页摘录、笔记和草稿" placeholder="输入关键词"></label>`;
+      autocomplete="off" aria-label="检索本页项目材料和草稿" placeholder="输入关键词"></label>`;
     if (!route.query.trim()) {
-      return `<div class="page workspace-search">${header}${search}<p class="footnote">搜索本次连接的项目摘录、笔记和未发送草稿。</p></div>`;
+      return `<div class="page workspace-search">${header}${search}<p class="footnote">搜索本次连接的项目摘录、笔记、手写资料和未发送草稿。</p></div>`;
     }
     const { counts, hits, total, page, pageCount } = Core.workspaceSearchPage(workspaceRecords(), route.query, route.scope, route.page);
     route.page = page;
-    const scopes = [["all", "全部", counts.clip + counts.draft], ["clip", "项目摘录", counts.clip], ["draft", "草稿", counts.draft]];
+    const scopes = [["all", "全部", counts.clip + counts.document + counts.draft], ["clip", "项目摘录", counts.clip],
+      ["document", "手写资料", counts.document], ["draft", "草稿", counts.draft]];
     const filters = scopes.map(([key, label, count]) => `<button id="workspaceScope-${key}" class="chip small${route.scope === key ? " selected" : ""}"
       data-act="workspace-scope" data-scope="${key}" aria-pressed="${route.scope === key}">${label} ${count}</button>`).join("");
     return `<div class="page workspace-search">${header}${search}
@@ -1909,9 +1912,9 @@
   // ---- local project notebooks
 
   const notebookHref = id => "#/notebooks/" + enc(id);
-  const temporaryNotice = "当前连接未提供可验证的账号标识。摘录仅在本页本次连接中可用；刷新、离开网页或重新保存连接前，请导出 Markdown。旧版摘录已隔离。";
-  const relayNotice = "工作台中继未提供可验证的账号标识，无法判断何时换号。项目摘录已锁定。";
-  const changedNotice = "连接环境已变化，本页摘录已清除。请刷新后重新开始。";
+  const temporaryNotice = "当前连接未提供可验证的账号标识。摘录和手写资料仅在本页本次连接中可用。刷新、离开网页或重新保存连接前，请导出 Markdown。旧版摘录已隔离。";
+  const relayNotice = "工作台中继未提供可验证的账号标识，无法判断何时换号。摘录和手写资料已锁定。";
+  const changedNotice = "连接环境已变化，本页项目材料已清除。请刷新后重新开始。";
   let notebook = null;
   let notebookNotice = relayNotice;
 
@@ -1958,20 +1961,30 @@
     </article>`;
   }
 
+  function documentCard(item) {
+    return `<article class="card clip-card document-card">
+      <header><small>手写资料</small><h2>${esc(item.title)}</h2></header>
+      <div class="clip-text">${esc(item.content)}</div>
+      <footer><button class="link-btn" data-act="edit-document" data-id="${item.id}">编辑资料</button>
+      <button class="link-btn danger" data-act="delete-document" data-id="${item.id}">移除资料</button></footer>
+    </article>`;
+  }
+
   function notebookView() {
     const view = notebook?.project(state.route.project);
     const project = view?.name;
     const header = pageHead(project || "本机摘录本", "", project ? "#/notebooks" : "#/");
+    const writeButton = `<button class="btn primary" data-act="new-document">${icon("pencil")}新建手写资料</button>`;
     let body;
     if (!notebook) body = emptyState("book", "摘录本已锁定", notebookNotice);
     else if (!project) {
       const projects = notebook.projects();
-      body = projects.length ? `<div class="group">${projects.map(item => `<a class="group-row" href="${esc(notebookHref(item.id))}">${tile("book", "accent", 30)}<strong class="grow ellipsis">${esc(item.name)}</strong><span>${item.count} 条摘录</span>${icon("chevronRight")}</a>`).join("")}</div>`
-        : emptyState("book", "还没有项目摘录", "在会话中点消息旁的「摘录到项目」，即可创建第一本。") + `<a class="btn subtle block" href="#/sessions">选择会话</a>`;
-
+      body = projects.length ? `<div class="group">${projects.map(item => `<a class="group-row" href="${esc(notebookHref(item.id))}">${tile("book", "accent", 30)}<strong class="grow ellipsis">${esc(item.name)}</strong><span>${item.count} 份材料</span>${icon("chevronRight")}</a>`).join("")}</div>`
+        : emptyState("book", "还没有项目摘录或手写资料", "新建一篇手写资料，或从会话中摘录消息。") + `<a class="btn subtle block" href="#/sessions">选择会话</a>`;
+      body = `<div class="notebook-bar">${writeButton}</div>` + body;
     } else {
-      body = `<div class="notebook-bar"><span>${view.clips.length} 条摘录 · 按保存顺序</span><button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button></div>
-        <div class="stack">${view.clips.map(notebookCard).join("")}</div>`;
+      body = `<div class="notebook-bar"><span>${view.items.length} 份材料 · 按保存顺序</span><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button></div></div>
+        <div class="stack">${view.items.map(item => item.kind === "document" ? documentCard(item) : notebookCard(item)).join("")}</div>`;
     }
     return `<div class="page notebook-page">${header}${notebook ? `<p class="footnote">${esc(notebookNotice)}</p>` : ""}${body}</div>`;
   }
@@ -1982,13 +1995,42 @@
       project: existing?.project || "", note: existing?.note || "", choices: notebook.projects() });
   }
 
+  function documentEditor(existing = null) {
+    if (!notebook) return;
+    openModal({ kind: "document-editor", localOnly: true, workspace: notebook, existing,
+      project: existing?.project || notebook.project(state.route.project)?.name || "",
+      title: existing?.title || "", content: existing?.content || "", choices: notebook.projects() });
+  }
+
+  function projectField(modal) {
+    return `<label class="field"><span>项目名称</span><input id="clipProject" value="${esc(modal.project)}" list="clipProjects" maxlength="80" required autofocus autocomplete="off" placeholder="选择或输入新项目" ${modal.busy ? "disabled" : ""}></label>
+      <datalist id="clipProjects">${modal.choices.map(item => `<option value="${esc(item.name)}"></option>`).join("")}</datalist>`;
+  }
+
+  function documentForm(modal) {
+    return `<form data-form="document-editor"><h2>${modal.existing ? "编辑手写资料" : "新建手写资料"}</h2>
+      ${projectField(modal)}
+      <label class="field"><span>资料标题</span><input id="documentTitle" value="${esc(modal.title)}" maxlength="80" autocomplete="off" required></label>
+      <label class="field"><span>正文</span><textarea id="documentBody" rows="8" autocomplete="off" required>\n${esc(modal.content)}</textarea></label>
+      <p class="footnote">每篇最多 20,000 个字符。刷新前可从项目页导出 Markdown。</p>
+      ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
+      <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close">取消</button>
+      <button type="submit" class="btn primary">保存资料</button></div></form>`;
+  }
+
+  function saveDocument(modal) {
+    if (!notebook || modal.workspace !== notebook) throw new Error(changedNotice);
+    const projectId = notebook.saveDocument(modal.existing, modal.project, modal.title, modal.content);
+    closeModal();
+    go(notebookHref(projectId));
+  }
+
   function clipForm(modal) {
     const disabled = modal.busy ? "disabled" : "";
     return `<form data-form="clip-editor"><h2>${modal.existing ? "编辑项目摘录" : "摘录到项目"}</h2>
       <p class="footnote">${esc(temporaryNotice)}</p>
       <details class="clip-preview"><summary>${esc(modal.source.title)} · ${esc(modal.source.role)} · 查看原文</summary><div class="clip-text">${esc(modal.source.content)}</div></details>
-      <label class="field"><span>项目名称</span><input id="clipProject" value="${esc(modal.project)}" list="clipProjects" maxlength="80" required autofocus autocomplete="off" placeholder="选择或输入新项目" ${disabled}></label>
-      <datalist id="clipProjects">${modal.choices.map(item => `<option value="${esc(item.name)}"></option>`).join("")}</datalist>
+      ${projectField(modal)}
       <label class="field"><span>我的笔记（可选）</span><textarea id="clipNote" rows="3" maxlength="2000" ${disabled}>${esc(modal.note)}</textarea></label>
       ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
       <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${disabled}>取消</button>
@@ -2005,8 +2047,24 @@
     } else openModal({ kind: "clip-saved", localOnly: true, project: modal.project.trim(), projectId });
   }
 
-  function selectedClip(el) {
-    return notebook?.project(state.route.project)?.clips.find(clip => clip.id === Number(el.dataset.id));
+  function selectedItem(el) {
+    return notebook?.project(state.route.project)?.items.find(item => item.id === Number(el.dataset.id));
+  }
+
+  function confirmRemoveItem(el) {
+    const item = selectedItem(el);
+    if (!item) return;
+    const workspace = notebook;
+    const isDocument = item.kind === "document";
+    openModal({ kind: "confirm", localOnly: true, title: isDocument ? "移除这篇手写资料？" : "移除这条本机摘录？",
+      confirmLabel: "移除", danger: true,
+      message: isDocument ? `将从「${item.project}」移除「${item.title}」的全文。` : `将从「${item.project}」移除这份文字快照和笔记。来源会话保留。`,
+      onConfirm() {
+        if (!notebook || notebook !== workspace) throw new Error(changedNotice);
+        notebook.remove(item);
+        closeModal();
+        if (!notebook.project(state.route.project)) go("#/notebooks");
+      } });
   }
 
   function runStatus(conv) {
@@ -2180,7 +2238,7 @@
       ${form.feedback ? `<p class="feedback ${form.ok ? "ok" : "bad"}" role="status">${icon(form.ok ? "checkCircle" : "alert")}<span>${esc(form.feedback)}</span></p>` : ""}
       ${form.models.length ? `<div class="model-list">${form.models.slice(0, 12).map((name) => `<span class="chip small">${esc(name)}</span>`).join("")}</div>` : ""}
       ${localWorkspaceEnabled && visibleDrafts().length ? `<p class="footnote warning-text">保存连接将清除本页的未发送文字草稿。</p>` : ""}
-      ${notebook?.projects().length ? `<p class="footnote warning-text">保存连接将清除本页临时摘录。需要保留时请先回到摘录本导出 Markdown。</p>` : ""}
+      ${notebook?.projects().length ? `<p class="footnote warning-text">保存连接将清除本页摘录和手写资料。需要保留时请先回到摘录本导出 Markdown。</p>` : ""}
       <div class="form-actions">
         ${connectionValid() ? `<button type="button" class="btn subtle" data-act="cancel-form">取消</button>` : ""}
         <button type="button" class="btn subtle" data-act="test-form" ${form.busy ? "disabled" : ""}>${form.busy ? spinner() : ""}测试连接</button>
@@ -2221,6 +2279,9 @@
           ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
           <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close">取消</button>
           <button type="submit" class="btn primary">保存草稿</button></div></form>`;
+        break;
+      case "document-editor":
+        body = documentForm(modal);
         break;
       case "clip-editor":
         body = clipForm(modal);
@@ -2420,26 +2481,20 @@
         role: Core.exportRole(message),
         content: message.content });
     }),
+    "new-document": () => documentEditor(),
+    "edit-document": el => {
+      const item = selectedItem(el);
+      if (item?.kind === "document") documentEditor(item);
+    },
     "edit-clip": el => {
-      const clip = selectedClip(el);
-      if (clip) clipEditor(clip, clip);
+      const clip = selectedItem(el);
+      if (clip?.kind === "clip") clipEditor(clip, clip);
     },
-    "delete-clip": el => {
-      const clip = selectedClip(el);
-      if (!clip) return;
-      const workspace = notebook;
-      openModal({ kind: "confirm", localOnly: true, title: "移除这条本机摘录？", confirmLabel: "移除", danger: true,
-        message: `将从「${clip.project}」移除这份文字快照和笔记。来源会话保留。`,
-        onConfirm() {
-          if (!notebook || notebook !== workspace) throw new Error(changedNotice);
-          notebook.remove(clip);
-          closeModal();
-          if (!notebook.project(state.route.project)) go("#/notebooks");
-        } });
-    },
+    "delete-clip": confirmRemoveItem,
+    "delete-document": confirmRemoveItem,
     "export-notebook": () => {
       const view = notebook?.project(state.route.project);
-      if (view?.clips.length) downloadMarkdown(HermesNotebooks.markdown(view.name, view.clips), view.name);
+      if (view?.items.length) downloadMarkdown(HermesNotebooks.markdown(view.name, view.items), view.name);
     },
     "workspace-read": el => {
       const route = state.route;
@@ -2645,6 +2700,7 @@
     event.preventDefault();
     switch (form.dataset.form) {
       case "draft-editor": if (state.modal?.kind === "draft-editor") runModal(() => state.modal.onConfirm()); break;
+      case "document-editor": runModal(() => saveDocument(state.modal)); break;
       case "clip-editor": runModal(() => saveClip(state.modal)); break;
       case "connection": saveForm(); break;
       case "prompt":
@@ -2683,7 +2739,11 @@
         return;
       case "draftQuery": if (localWorkspaceEnabled) { draftQuery = el.value; scheduleRender(); } return;
       case "draftEditor": if (state.modal?.kind === "draft-editor") state.modal.value = el.value; return;
-      case "clipProject": if (state.modal?.kind === "clip-editor") state.modal.project = el.value; return;
+      case "clipProject":
+        if (state.modal?.kind === "clip-editor" || state.modal?.kind === "document-editor") state.modal.project = el.value;
+        return;
+      case "documentTitle": if (state.modal?.kind === "document-editor") state.modal.title = el.value; return;
+      case "documentBody": if (state.modal?.kind === "document-editor") state.modal.content = el.value; return;
       case "clipNote": if (state.modal?.kind === "clip-editor") state.modal.note = el.value; return;
       case "draft":
         if (!conv) return;

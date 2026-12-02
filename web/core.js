@@ -11,7 +11,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const VERSION = "5.4.0";
+  const VERSION = "5.5.0";
 
   // ---------------------------------------------------------------- text helpers
 
@@ -1461,14 +1461,18 @@
 
   /** Search only the records supplied by the open local workspace. One hit per record. */
   function workspaceSearchPage(records, query, scope, requestedPage) {
-    const counts = { clip: 0, draft: 0 };
+    const counts = { clip: 0, document: 0, draft: 0 };
     const hits = [];
     const needle = query.trim();
     if (needle) {
       for (const record of records) {
-        const fields = record.kind === "clip"
-          ? [["摘录正文", record.text], ["笔记", record.note], ["项目", record.project], ["来源会话", record.title], ["角色", record.role]]
-          : [["草稿正文", record.text], ["会话", record.title]];
+        let fields;
+        switch (record.kind) {
+          case "clip": fields = [["摘录正文", record.text], ["笔记", record.note], ["项目", record.project], ["来源会话", record.title], ["角色", record.role]]; break;
+          case "document": fields = [["资料正文", record.text], ["资料标题", record.title], ["项目", record.project]]; break;
+          case "draft": fields = [["草稿正文", record.text], ["会话", record.title]]; break;
+          default: continue;
+        }
         const candidates = fields.map(([label, text]) => ({ label, text: text || "" }));
         const [hit] = messageSearchHits(candidates, needle);
         if (!hit) continue;

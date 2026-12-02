@@ -67,9 +67,9 @@ async function logicChecks() {
       project: "Review.[x]", text: "Review.[x]", role: "我", note: "" }];
     const draft = { kind: "draft", key: "d1", title: "来源一", text: "原样 REVIEW.[X]" };
     const search = (query, scope = "all") => Core.workspaceSearchPage([...clips, draft], query, scope, 0);
-    assert.deepEqual(search("  ").counts, { clip: 0, draft: 0 });
+    assert.deepEqual(search("  ").counts, { clip: 0, document: 0, draft: 0 });
     const result = search("review.[x]");
-    assert.deepEqual(result.counts, { clip: 2, draft: 1 });
+    assert.deepEqual(result.counts, { clip: 2, document: 0, draft: 1 });
     assert.deepEqual(result.hits.map(hit => hit.field), ["笔记", "摘录正文", "草稿正文"]);
     assert.equal(result.hits[0].match, "Review.[x]");
     assert.ok(result.hits[0].before.startsWith("…") && result.hits[0].after.includes("末尾"));

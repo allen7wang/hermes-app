@@ -6,7 +6,7 @@
 
 [下载安装包](https://github.com/allen7wang/hermes-app/releases/tag/v5.0.0) · [用户指南](docs/USER-GUIDE.md) · [更新记录](CHANGELOG.md) · [v5.0.0 验证记录](docs/VALIDATION-v5.0.0.md) · [历史发布记录](docs/RELEASE-v4.0.1.md)
 
-Ubuntu 等桌面环境可使用 [Hermes Web 5.4.0](web/README.md)。在自定义连接的「工作台 → 本页检索」输入关键词，可跨项目摘录、笔记和未发送草稿找回内容并离线阅读全文。
+Ubuntu 等桌面环境可使用 Hermes Web 5.5.0。在自定义连接的「工作台 → 本机摘录本 → 新建手写资料」建立项目提纲或访谈笔记，可与会话摘录一起检索并导出 Markdown。[Web 使用指南](web/README.md)
 
 产品定位、竞品与商业化判断见[产品与商业化分析](product-strategy/README.md)。
 

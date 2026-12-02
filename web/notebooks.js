@@ -83,7 +83,7 @@ const HermesNotebooks = (() => {
       return null;
     }
 
-    return { capture, edit, remove, projects, project };
+    return { capture, edit, remove, projects, project, allClips: () => clips.values() };
   }
 
   const { markdownLiteral: literal, markdownHeading: heading } = window.HermesCore;

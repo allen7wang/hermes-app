@@ -61,6 +61,33 @@ async function logicChecks() {
       "``````text\n" + body + "\n``````", "## \\#工具 \\[甲\\]", "```text\n  \n```"].join("\n\n") + "\n";
     assert.equal(Core.selectedTranscript("甲\n#1", rows), expected);
   });
+  await check("workspace search matches full fields once per record and keeps original spelling", () => {
+    const clips = [{ kind: "clip", key: "c1", title: "来源一", project: "项目📝", text: "首段", role: "Hermes",
+      note: "早".repeat(500) + "Review.[x] 末尾" }, { kind: "clip", key: "c2", title: "来源二",
+      project: "Review.[x]", text: "Review.[x]", role: "我", note: "" }];
+    const draft = { kind: "draft", key: "d1", title: "来源一", text: "原样 REVIEW.[X]" };
+    const search = (query, scope = "all") => Core.workspaceSearchPage([...clips, draft], query, scope, 0);
+    assert.deepEqual(search("  ").counts, { clip: 0, draft: 0 });
+    const result = search("review.[x]");
+    assert.deepEqual(result.counts, { clip: 2, draft: 1 });
+    assert.deepEqual(result.hits.map(hit => hit.field), ["笔记", "摘录正文", "草稿正文"]);
+    assert.equal(result.hits[0].match, "Review.[x]");
+    assert.ok(result.hits[0].before.startsWith("…") && result.hits[0].after.includes("末尾"));
+    assert.equal(search("来源一", "draft").total, 1);
+    assert.equal(search("项目📝").hits[0].field, "项目");
+    assert.equal(search("hermes").hits[0].field, "角色");
+  });
+  await check("workspace search pages all matches and clamps after scope or source changes", () => {
+    const records = Array.from({ length: 103 }, (_, i) => ({ kind: i < 100 ? "clip" : "draft", key: String(i),
+      title: "合成", text: "相同搜索" }));
+    const search = (rows, scope, page) => Core.workspaceSearchPage(rows, "搜索", scope, page);
+    const final = search(records, "all", 2);
+    assert.equal(final.pageCount, 3);
+    assert.deepEqual(final.hits.map(hit => hit.record.key), ["100", "101", "102"]);
+    assert.equal(search(records, "draft", 2).page, 0);
+    assert.equal(search(records.slice(0, 50), "all", 2).total, 50);
+    assert.equal(search([], "all", 7).pageCount, 0);
+  });
   await check("address rules match serve.py", () => {
     const cases = [
       ["https://evil.com?x=1", null], ["http://8.8.8.8", null], ["http://example.com", null],

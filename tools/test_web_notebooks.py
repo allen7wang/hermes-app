@@ -130,7 +130,7 @@ def main(suite="notebooks"):
                     if "error" in result:
                         raise AssertionError(result["error"])
                     # Chrome can finish a small local download after the browser has reported success.
-                    expected_files = 0 if suite == "drafts" else 1
+                    expected_files = 0 if suite in ("drafts", "search") else 1
                     for _ in range(100):
                         files = list(downloads.glob("*.md"))
                         if len(files) >= expected_files:
@@ -164,6 +164,8 @@ def main(suite="notebooks"):
                         print("PASS selected UTF-8 download matches preview byte for byte")
                     elif suite == "transcript":
                         print("PASS original full transcript downloads in a fresh browser profile")
+                    elif suite == "search":
+                        print("PASS search created no downloads or gateway writes")
                     else:
                         print("PASS only the four explicit sends reached the synthetic gateway, once each")
                 finally:

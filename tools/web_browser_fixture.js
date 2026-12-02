@@ -47,6 +47,18 @@ async function navigateSession(id, frame = ui) {
     frame.contentDocument.querySelector(".msg-assistant [data-act=clip-message]"), "loaded " + id);
 }
 
+async function capture(project, note, frame = ui) {
+  await click(".msg-assistant [data-act=clip-message]", frame);
+  const source = (await element(".clip-preview summary", frame)).textContent;
+  await click(".clip-preview summary", frame);
+  const text = (await element(".clip-preview .clip-text", frame)).textContent;
+  await fill("#clipProject", project, frame);
+  await fill("#clipNote", note, frame);
+  await click("form[data-form=clip-editor] [type=submit]", frame);
+  await element(".modal a", frame);
+  return { source, text };
+}
+
 async function proxyCount() {
   return (await fetch("/__calls__")).json();
 }

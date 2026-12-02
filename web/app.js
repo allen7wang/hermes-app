@@ -1218,6 +1218,7 @@
     const parts = String(hash || "").replace(/^#\/?/, "").split("/").filter(Boolean);
     const id = parts[1] ? safeDecode(parts[1]) : null;
     switch (parts[0]) {
+      case "search": return { name: "search", query: "", scope: "all", page: 0, reading: null };
       case "drafts": return { name: "drafts" };
       case "notebooks": return { name: "notebooks", project: id };
       case "inbox": return { name: "inbox" };
@@ -1238,13 +1239,13 @@
   }
 
   function isLocalRoute(route) {
-    return route?.name === "drafts" || route?.name === "notebooks";
+    return route?.name === "search" || route?.name === "drafts" || route?.name === "notebooks";
   }
 
   let previousRoute = null;
   function onRoute() {
     if (state.modal?.localOnly) state.modal = null;
-    previousRoute = state.route;
+    previousRoute = { name: state.route.name };
     if (previousRoute.name === "drafts") draftQuery = "";
     state.route = parseRoute(location.hash);
     state.menu = null;
@@ -1420,6 +1421,7 @@
     let view;
     if (!configured) view = settingsView(true);
     else if (split) view = sessionsSplit(route);
+    else if (route.name === "search") view = workspaceSearchView(route);
     else if (route.name === "drafts") view = draftsView();
     else if (route.name === "notebooks") view = notebookView();
     else if (route.name === "home") view = homeView();
@@ -1504,6 +1506,7 @@
       <section class="section">
         ${sectionTitle("常用")}
         <div class="tiles">
+          <a class="card shortcut" href="#/search">${tile("search", "accent")}<strong>本页检索</strong><small>${localWorkspaceEnabled ? "查找摘录、笔记和草稿" : "账号身份未验证"}</small></a>
           <a class="card shortcut" href="#/drafts">${tile("pencil", "accent")}<strong>继续草稿</strong><small>${localWorkspaceEnabled ? draftCountLabel() : "账号身份未验证"}</small></a>
           <a class="card shortcut" href="#/notebooks">${tile("book", "accent")}<strong>本机摘录本</strong><small>${notebook ? "本页临时摘录与笔记" : "账号身份未验证"}</small></a>
           <a class="card shortcut" href="#/jobs">${tile("jobs", "info")}<strong>定时任务</strong><small>${jobs.loaded ? `${jobs.list.length} 个 · 运行中 ${running}` : jobs.error && jobs.error.kind === "relayRoute" ? "默认连接暂不支持" : "服务端任务"}</small></a>
@@ -1779,6 +1782,59 @@
       modal.sessionId === conv?.activeSessionId ? modal : null;
   }
 
+  // ---- read-only search over this document's local workspace
+
+  function* workspaceRecords() {
+    for (const clip of notebook.allClips()) {
+      yield { kind: "clip", key: "clip:" + clip.id, title: clip.title, project: clip.project,
+        role: clip.role, note: clip.note, text: clip.content };
+    }
+    for (const [id, entry] of visibleDrafts()) {
+      yield { kind: "draft", key: "draft:" + id, title: draftTitle(id, entry), text: entry.text };
+    }
+  }
+
+  function workspaceResult(hit, index, reading) {
+    const { record, field, before, match, after } = hit;
+    const expanded = record.key === reading;
+    const source = record.kind === "clip" ? `项目摘录 · ${record.project} · ${record.role}` : "未发送草稿";
+    return `<article class="card workspace-result" data-kind="${record.kind}">
+      <button class="result-toggle" id="workspaceHit-${index}" data-act="workspace-read" data-key="${esc(record.key)}" aria-expanded="${expanded}">
+        <small>${esc(source)}</small><strong>${esc(record.title)}</strong>
+        <span>${field} · ${esc(before)}<mark>${esc(match)}</mark>${esc(after)}</span>
+        <span class="link-btn small">${expanded ? "收起全文" : "阅读全文"}</span>
+      </button>
+      ${expanded ? `<div class="result-full"><div class="clip-text">${esc(record.text)}</div>
+        ${record.note ? `<div class="clip-note"><strong>笔记</strong><div class="clip-text">${esc(record.note)}</div></div>` : ""}</div>` : ""}
+    </article>`;
+  }
+
+  function workspaceSearchView(route) {
+    const header = pageHead("本页检索", "", "#/");
+    if (!localWorkspaceEnabled) {
+      const reason = state.conn.mode === "default" ? "工作台中继未提供可验证的账号标识。" : "连接环境已变化，请刷新后重新开始。";
+      return `<div class="page workspace-search">${header}${emptyState("search", "本页检索已锁定", reason)}</div>`;
+    }
+    const search = `<label class="search">${icon("search")}<input type="search" id="workspaceQuery" value="${esc(route.query)}"
+      autocomplete="off" aria-label="检索本页摘录、笔记和草稿" placeholder="输入关键词"></label>`;
+    if (!route.query.trim()) {
+      return `<div class="page workspace-search">${header}${search}<p class="footnote">搜索本次连接的项目摘录、笔记和未发送草稿。</p></div>`;
+    }
+    const { counts, hits, total, page, pageCount } = Core.workspaceSearchPage(workspaceRecords(), route.query, route.scope, route.page);
+    route.page = page;
+    const scopes = [["all", "全部", counts.clip + counts.draft], ["clip", "项目摘录", counts.clip], ["draft", "草稿", counts.draft]];
+    const filters = scopes.map(([key, label, count]) => `<button id="workspaceScope-${key}" class="chip small${route.scope === key ? " selected" : ""}"
+      data-act="workspace-scope" data-scope="${key}" aria-pressed="${route.scope === key}">${label} ${count}</button>`).join("");
+    return `<div class="page workspace-search">${header}${search}
+      <div class="workspace-filters" role="group" aria-label="结果类型">${filters}</div>
+      <div class="list-head"><span role="status">匹配 ${total} 条${pageCount > 1 ? ` · 第 ${page + 1}/${pageCount} 页` : ""}</span>
+      ${pageCount > 1 ? `<div class="search-pagination">
+        <button id="workspacePrev" class="chip small" data-act="workspace-page" data-page="${page - 1}" ${page === 0 ? "disabled" : ""}>上一页</button>
+        <button id="workspaceNext" class="chip small" data-act="workspace-page" data-page="${page + 1}" ${page + 1 >= pageCount ? "disabled" : ""}>下一页</button></div>` : ""}</div>
+      ${total ? `<div class="stack">${hits.map((hit, i) => workspaceResult(hit, i, route.reading)).join("")}</div>` : emptyState("search", "没有匹配的内容", "试试其他关键词或结果类型。")}
+    </div>`;
+  }
+
   // ---- local text drafts
 
   function visibleDrafts() {
@@ -1867,6 +1923,7 @@
     state.drafts.clear();
     state.drafts = new Map();
     draftQuery = "";
+    if (state.route.name === "search") state.route = parseRoute("#/search");
     localWorkspaceEnabled = state.conn.mode === "custom" && connectionValid();
     notebook = localWorkspaceEnabled ? HermesNotebooks.createTemporary() : null;
     notebookNotice = notebook ? temporaryNotice : relayNotice;
@@ -1878,6 +1935,7 @@
     state.drafts = new Map();
     for (const conv of state.conversations.values()) conv.drafts = state.drafts;
     draftQuery = "";
+    if (state.route.name === "search") state.route = parseRoute("#/search");
     // Clear private UI immediately, even during an input-method composition.
     composing = false;
     notebook = null;
@@ -2383,6 +2441,27 @@
       const view = notebook?.project(state.route.project);
       if (view?.clips.length) downloadMarkdown(HermesNotebooks.markdown(view.name, view.clips), view.name);
     },
+    "workspace-read": el => {
+      const route = state.route;
+      if (!localWorkspaceEnabled || route.name !== "search") return;
+      route.reading = route.reading === el.dataset.key ? null : el.dataset.key;
+      render();
+    },
+    "workspace-scope": el => {
+      const route = state.route;
+      if (!localWorkspaceEnabled || route.name !== "search") return;
+      Object.assign(route, { scope: el.dataset.scope, page: 0, reading: null });
+      render();
+    },
+    "workspace-page": el => {
+      const route = state.route;
+      if (!localWorkspaceEnabled || route.name !== "search") return;
+      Object.assign(route, { page: Number(el.dataset.page), reading: null });
+      render();
+      if (document.getElementById(el.id)?.disabled) {
+        document.getElementById(el.id === "workspacePrev" ? "workspaceNext" : "workspacePrev")?.focus();
+      }
+    },
     "edit-draft": el => openDraftAction(el.dataset.id, false),
     "discard-draft": el => openDraftAction(el.dataset.id, true),
     "new-session": newSessionDialog,
@@ -2596,6 +2675,12 @@
         }
         return;
       }
+      case "workspaceQuery":
+        if (localWorkspaceEnabled && state.route.name === "search") {
+          Object.assign(state.route, { query: el.value, page: 0, reading: null });
+          scheduleRender();
+        }
+        return;
       case "draftQuery": if (localWorkspaceEnabled) { draftQuery = el.value; scheduleRender(); } return;
       case "draftEditor": if (state.modal?.kind === "draft-editor") state.modal.value = el.value; return;
       case "clipProject": if (state.modal?.kind === "clip-editor") state.modal.project = el.value; return;

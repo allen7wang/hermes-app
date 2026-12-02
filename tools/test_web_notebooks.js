@@ -1,17 +1,5 @@
 "use strict";
 
-async function capture(project, note, frame = ui) {
-  await click(".msg-assistant [data-act=clip-message]", frame);
-  const source = (await element(".clip-preview summary", frame)).textContent;
-  await click(".clip-preview summary", frame);
-  const text = (await element(".clip-preview .clip-text", frame)).textContent;
-  await fill("#clipProject", project, frame);
-  await fill("#clipNote", note, frame);
-  await click("form[data-form=clip-editor] [type=submit]", frame);
-  await element(".modal a", frame);
-  return { source, text };
-}
-
 // Only the test runner opens this fixture. Match the legacy schema so a regression
 // to the old address-based lookup would surface the synthetic foreign project.
 async function legacyFixture(seed) {

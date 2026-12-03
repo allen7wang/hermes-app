@@ -6,7 +6,7 @@
 
 [下载安装包](https://github.com/allen7wang/hermes-app/releases/tag/v5.0.0) · [用户指南](docs/USER-GUIDE.md) · [更新记录](CHANGELOG.md) · [v5.0.0 验证记录](docs/VALIDATION-v5.0.0.md) · [历史发布记录](docs/RELEASE-v4.0.1.md)
 
-Ubuntu 等桌面环境可使用 Hermes Web 5.6.0。首次打开网页或在「工作台 → 项目复盘演示」中，可用合成样本试读会话引用、回看事件时间线、检查每轮变更文件。既有自定义连接仍可从本机摘录本整理和导出项目资料。[Web 使用指南](web/README.md)
+Ubuntu 等桌面环境可使用 Hermes Web 5.7.0。首次打开网页或进入「工作台 → 研究写作台」，可在固定合成会话中核对收藏出处、编排跨会话证据、试读写作模板。项目复盘演示仍可查看会话引用、事件和变更文件。既有自定义连接仍可从本机摘录本整理和导出项目资料。[Web 使用指南](web/README.md)
 
 产品定位、竞品与商业化判断见[产品与商业化分析](product-strategy/README.md)。
 

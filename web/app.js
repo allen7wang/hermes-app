@@ -1506,6 +1506,7 @@
       <section class="section">
         ${sectionTitle("常用")}
         <div class="tiles">
+          <button class="card shortcut" data-open-library aria-haspopup="dialog">${tile("book", "accent")}<strong>研究写作台</strong><small>收藏、汇编与模板的合成样本</small></button>
           <button class="card shortcut" data-open-review aria-haspopup="dialog">${tile("book", "info")}<strong>项目复盘演示</strong><small>本地合成样本</small></button>
           <a class="card shortcut" href="#/search">${tile("search", "accent")}<strong>本页检索</strong><small>${localWorkspaceEnabled ? "查找项目材料和草稿" : "账号身份未验证"}</small></a>
           <a class="card shortcut" href="#/drafts">${tile("pencil", "accent")}<strong>继续草稿</strong><small>${localWorkspaceEnabled ? draftCountLabel() : "账号身份未验证"}</small></a>
@@ -2204,6 +2205,7 @@
       ${pageHead(setup ? "连接 Hermes" : "设置")}
       ${setup ? `<div class="card intro">${mark(44)}<div><strong>连接你自己的 Hermes</strong><p>填写服务地址和 API 密钥，或用另一台设备上的配对码添加。网页版只读写服务器上的会话和定时任务。</p></div></div>`
         : `<div class="card profile">${mark(48)}<span class="grow"><strong>${esc(connectionName())}</strong><small class="ellipsis">${esc(conn.mode === "default" ? workbenchURL : conn.url)}</small><small>${dot(status.tone)}${status.title}${state.models.length ? ` · ${state.models.length} 个模型名称` : ""}</small></span></div>`}
+      ${setup ? `<button class="btn subtle block" data-open-library aria-haspopup="dialog">打开研究写作台（合成数据）</button>` : ""}
       ${setup ? `<button class="btn subtle block" data-open-review aria-haspopup="dialog">打开项目复盘演示（合成数据）</button>` : ""}
       <h3 class="group-title">连接</h3>
       <div class="group">

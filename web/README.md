@@ -1,4 +1,4 @@
-# Hermes Web 5.6.0
+# Hermes Web 5.7.0
 
 信使 Hermes 的网页客户端，对齐 iOS 5.0 中所有与 Hermes 服务器相关的功能。界面中的版本号来自 `core.js` 的 `VERSION`。
 
@@ -11,6 +11,16 @@
 - **定时任务**：概览、状态筛选、搜索、前台定时刷新（失败后放慢）、详情、新建、编辑（只提交改动的字段）、复制为新任务、暂停与恢复、立即运行、删除。只调用 iOS 使用的接口。
 - **连接**：默认连接（工作台 Tailscale）保持原有行为；一个自定义连接可手动填写。配对码与 iOS 相同：在支持 `BarcodeDetector` 的浏览器中用相机或图片扫码，所有浏览器都可以粘贴配对码文字或带 `pair` 参数的链接；也可以显示当前自定义连接的配对码，让 iPhone 扫码添加。
 - **外观**：跟随系统、浅色或深色。
+
+## 研究写作台
+
+首次打开网页点「打开研究写作台（合成数据）」，或从「工作台 → 常用 → 研究写作台」进入。
+
+1. **收藏溯源。** 用原文、收藏备注或来源查找消息。默认只显示进行中会话的收藏，可取消「仅收藏」或打开「包含归档」。展开「查看原对话」可核对命中的那一条和前后文。
+2. **证据汇编。** 勾选来自不同会话的消息，再到「证据汇编」调整先后或移出。筛选外的已选材料保留并计数。每一条保留项目、会话、消息位置及角色。收藏备注默认收起，可单独展示。
+3. **写作模板。** 选择「证据简报」或「访谈提纲」，用固定样本值试填变量。选中「附上汇编中的原文与出处」会按汇编顺序显示证据，收藏备注留在汇编视图中。切换模板会清空变量。
+
+仅展示随网页提供的消息及模板；勾选、排序和试填只存在于演示窗口，关闭即清空。
 
 ## 项目复盘演示
 
@@ -92,7 +102,7 @@
 
 ## 运行包文件
 
-网页运行文件为 `index.html`、`styles.css`、`core.js`、`notebooks.js`、`review.js`、`app.js`，需位于同一目录。从私有工作台打开时，服务必须是 HTTPS，并允许对应工作台来源（CORS）；局域网 HTTP 仍用本机代理。
+网页运行文件为 `index.html`、`styles.css`、`core.js`、`notebooks.js`、`review.js`、`research-library.js`、`app.js`，需位于同一目录。从私有工作台打开时，服务必须是 HTTPS，并允许对应工作台来源（CORS）；局域网 HTTP 仍用本机代理。
 
 ## 本机运行
 
@@ -111,6 +121,7 @@ python3 web/protocol_test.py
 手写资料、本页检索、选取导出、草稿和摘录本的浏览器验收使用本机 Chrome / Chromium、临时浏览器配置和回环模拟网关，各自覆盖同一地址下的合成账号切换。导出验收另以独立临时配置核对原有整段下载。
 
 ```sh
+PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_library.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_review.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_documents.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_search.py

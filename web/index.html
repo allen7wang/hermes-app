@@ -12,7 +12,7 @@
 <body>
   <div id="app"></div>
   <div id="overlay" hidden></div>
-  <dialog id="reviewDemo" aria-labelledby="reviewHeading">
+  <dialog class="sample-dialog" id="reviewDemo" aria-labelledby="reviewHeading">
     <header class="review-heading">
       <div><small>合成数据 · 本地只读演示</small><h2 id="reviewHeading">阅读空间调研</h2></div>
       <form method="dialog"><button class="btn subtle" autofocus>关闭演示</button></form>
@@ -20,9 +20,20 @@
     <nav class="review-nav" aria-label="项目复盘视图">
       <button data-view="context">会话引用</button><button data-view="events">事件回顾</button><button data-view="files">变更清单</button>
     </nav>
-    <section id="reviewPanel" aria-label="演示内容"></section>
+    <section class="sample-panel" id="reviewPanel" aria-label="演示内容"></section>
+  </dialog>
+  <dialog class="sample-dialog" id="libraryDemo" aria-labelledby="libraryHeading">
+    <header class="review-heading">
+      <div><small>固定合成数据 · 本地只读演示</small><h2 id="libraryHeading">研究写作台</h2></div>
+      <form method="dialog"><button class="btn subtle" autofocus>关闭演示</button></form>
+    </header>
+    <nav class="review-nav" aria-label="研究写作视图">
+      <button data-library-view="sources">收藏溯源</button><button data-library-view="outline">证据汇编</button><button data-library-view="templates">写作模板</button>
+    </nav>
+    <section class="sample-panel" id="libraryPanel" aria-label="研究写作样本"></section>
   </dialog>
   <script src="core.js"></script>
+  <script src="research-library.js"></script>
   <script src="notebooks.js"></script>
   <script src="review.js"></script>
   <script src="app.js"></script>

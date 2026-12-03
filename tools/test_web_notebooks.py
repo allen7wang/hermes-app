@@ -130,7 +130,7 @@ def main(suite="notebooks"):
                     if "error" in result:
                         raise AssertionError(result["error"])
                     # Chrome can finish a small local download after the browser has reported success.
-                    expected_files = 0 if suite in ("drafts", "search") else 1
+                    expected_files = 0 if suite in ("drafts", "search", "review") else 1
                     for _ in range(100):
                         files = list(downloads.glob("*.md"))
                         if len(files) >= expected_files:
@@ -158,6 +158,8 @@ def main(suite="notebooks"):
                         full = files[0].read_text()
                         assert "On branch release/5.0" in full and "顺便推送发布分支。" in full
                         assert "会话已压缩" in full and "You are Hermes." not in full
+                    elif suite == "review":
+                        assert not list(downloads.iterdir()), list(downloads.iterdir())
                     else:
                         assert not files, files
                     assert [call for call in proxy_calls if call[0] != "GET"] == [("POST", stream_path)] * len(expected_inputs)
@@ -173,6 +175,8 @@ def main(suite="notebooks"):
                         print("PASS selected UTF-8 download matches preview byte for byte")
                     elif suite == "transcript":
                         print("PASS original full transcript downloads in a fresh browser profile")
+                    elif suite == "review":
+                        print("PASS review generated no downloads or gateway writes")
                     elif suite == "search":
                         print("PASS search created no downloads or gateway writes")
                     else:

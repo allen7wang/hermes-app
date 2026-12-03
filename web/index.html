@@ -12,8 +12,19 @@
 <body>
   <div id="app"></div>
   <div id="overlay" hidden></div>
+  <dialog id="reviewDemo" aria-labelledby="reviewHeading">
+    <header class="review-heading">
+      <div><small>合成数据 · 本地只读演示</small><h2 id="reviewHeading">阅读空间调研</h2></div>
+      <form method="dialog"><button class="btn subtle" autofocus>关闭演示</button></form>
+    </header>
+    <nav class="review-nav" aria-label="项目复盘视图">
+      <button data-view="context">会话引用</button><button data-view="events">事件回顾</button><button data-view="files">变更清单</button>
+    </nav>
+    <section id="reviewPanel" aria-label="演示内容"></section>
+  </dialog>
   <script src="core.js"></script>
   <script src="notebooks.js"></script>
+  <script src="review.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

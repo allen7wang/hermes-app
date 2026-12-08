@@ -9,6 +9,7 @@
   const app = document.getElementById("app");
   const overlay = document.getElementById("overlay");
   const workbenchURL = document.querySelector('meta[name="hermes-workbench-url"]')?.content || "";
+  const accountNamespace = document.querySelector('meta[name="hermes-identity-namespace"]')?.content || "";
   const HUB_ORIGIN = location.origin;
   const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
@@ -24,11 +25,26 @@
     relayOpen: "hermes.relayAllRoutes"
   };
   const OUTCOMES_KEY = "hermes.inboxResults"; // sessionStorage: run results seen in this tab
+  const accountConnections = new Map();
+  const connectionKeys = new Set([KEYS.mode, KEYS.url, KEYS.key, KEYS.name]);
+
+  function preferenceKey(key) {
+    return accountNamespace ? key + ":" + accountNamespace : key;
+  }
 
   const store = {
-    get(key) { try { return localStorage.getItem(key); } catch { return null; } },
-    set(key, value) { try { localStorage.setItem(key, value); } catch { /* storage unavailable */ } },
-    remove(key) { try { localStorage.removeItem(key); } catch { /* storage unavailable */ } }
+    get(key) {
+      if (accountNamespace && connectionKeys.has(key)) return accountConnections.get(key) ?? null;
+      try { return localStorage.getItem(preferenceKey(key)); } catch { return null; }
+    },
+    set(key, value) {
+      if (accountNamespace && connectionKeys.has(key)) { accountConnections.set(key, String(value)); return; }
+      try { localStorage.setItem(preferenceKey(key), value); } catch { /* storage unavailable */ }
+    },
+    remove(key) {
+      if (accountNamespace && connectionKeys.has(key)) { accountConnections.delete(key); return; }
+      try { localStorage.removeItem(preferenceKey(key)); } catch { /* storage unavailable */ }
+    }
   };
 
   // ------------------------------------------------------------------ state
@@ -101,7 +117,7 @@
 
   function connectionTarget(conn) {
     if (conn.mode === "default") {
-      return { mode: "default", base: workbenchURL, headers: { "X-Hermes-Workbench": "1" }, relayListOnly: !relayOpen };
+      return { mode: "default", base: workbenchURL, headers: { "X-Hermes-Workbench": "1" }, relayListOnly: !accountNamespace && !relayOpen };
     }
     const base = Core.normalizeBase(conn.url);
     const headers = { Authorization: "Bearer " + conn.key };
@@ -180,6 +196,7 @@
   // ------------------------------------------------------------------ inbox results (this tab only)
 
   function loadOutcomes() {
+    if (accountNamespace) return [];
     try {
       const all = JSON.parse(sessionStorage.getItem(OUTCOMES_KEY) || "[]");
       return Array.isArray(all) ? all.filter((item) => item && item.conn === connKey()) : [];
@@ -187,6 +204,7 @@
   }
 
   function saveOutcomes() {
+    if (accountNamespace) return;
     try {
       const others = JSON.parse(sessionStorage.getItem(OUTCOMES_KEY) || "[]").filter((item) => item && item.conn !== connKey());
       sessionStorage.setItem(OUTCOMES_KEY, JSON.stringify(others.concat(state.outcomes).slice(-60)));

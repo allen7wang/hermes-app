@@ -1,7 +1,5 @@
 /*
- * Hermes Web 5.0: the server side of the iOS app in a browser. Workbench inbox, server sessions,
- * approvals and run state, scheduled jobs, pairing and appearance. Device-local content of the
- * iOS app (local conversations, projects, knowledge, message library, drafts, backups) is not here.
+ * Hermes Web: server sessions and jobs, plus temporary project notebooks and text drafts.
  */
 (function () {
   "use strict";
@@ -11,6 +9,7 @@
   const app = document.getElementById("app");
   const overlay = document.getElementById("overlay");
   const workbenchURL = document.querySelector('meta[name="hermes-workbench-url"]')?.content || "";
+  const accountNamespace = document.querySelector('meta[name="hermes-identity-namespace"]')?.content || "";
   const HUB_ORIGIN = location.origin;
   const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
@@ -26,11 +25,26 @@
     relayOpen: "hermes.relayAllRoutes"
   };
   const OUTCOMES_KEY = "hermes.inboxResults"; // sessionStorage: run results seen in this tab
+  const accountConnections = new Map();
+  const connectionKeys = new Set([KEYS.mode, KEYS.url, KEYS.key, KEYS.name]);
+
+  function preferenceKey(key) {
+    return accountNamespace ? key + ":" + accountNamespace : key;
+  }
 
   const store = {
-    get(key) { try { return localStorage.getItem(key); } catch { return null; } },
-    set(key, value) { try { localStorage.setItem(key, value); } catch { /* storage unavailable */ } },
-    remove(key) { try { localStorage.removeItem(key); } catch { /* storage unavailable */ } }
+    get(key) {
+      if (accountNamespace && connectionKeys.has(key)) return accountConnections.get(key) ?? null;
+      try { return localStorage.getItem(preferenceKey(key)); } catch { return null; }
+    },
+    set(key, value) {
+      if (accountNamespace && connectionKeys.has(key)) { accountConnections.set(key, String(value)); return; }
+      try { localStorage.setItem(preferenceKey(key), value); } catch { /* storage unavailable */ }
+    },
+    remove(key) {
+      if (accountNamespace && connectionKeys.has(key)) { accountConnections.delete(key); return; }
+      try { localStorage.removeItem(preferenceKey(key)); } catch { /* storage unavailable */ }
+    }
   };
 
   // ------------------------------------------------------------------ state
@@ -103,7 +117,7 @@
 
   function connectionTarget(conn) {
     if (conn.mode === "default") {
-      return { mode: "default", base: workbenchURL, headers: { "X-Hermes-Workbench": "1" }, relayListOnly: !relayOpen };
+      return { mode: "default", base: workbenchURL, headers: { "X-Hermes-Workbench": "1" }, relayListOnly: !accountNamespace && !relayOpen };
     }
     const base = Core.normalizeBase(conn.url);
     const headers = { Authorization: "Bearer " + conn.key };
@@ -144,11 +158,11 @@
   function applyConnection() {
     for (const conv of state.conversations.values()) if (conv.abort) conv.abort.abort();
     state.generation++;
+    resetLocalWorkspace();
     state.remote = newRemoteState();
     state.jobs = newJobsState(state.jobs);
     state.conversations = new Map();
     state.currentKey = null;
-    state.drafts = new Map();
     state.models = [];
     state.outcomes = loadOutcomes();
     state.connStatus = connectionValid() ? "checking" : "unconfigured";
@@ -182,6 +196,7 @@
   // ------------------------------------------------------------------ inbox results (this tab only)
 
   function loadOutcomes() {
+    if (accountNamespace) return [];
     try {
       const all = JSON.parse(sessionStorage.getItem(OUTCOMES_KEY) || "[]");
       return Array.isArray(all) ? all.filter((item) => item && item.conn === connKey()) : [];
@@ -189,6 +204,7 @@
   }
 
   function saveOutcomes() {
+    if (accountNamespace) return;
     try {
       const others = JSON.parse(sessionStorage.getItem(OUTCOMES_KEY) || "[]").filter((item) => item && item.conn !== connKey());
       sessionStorage.setItem(OUTCOMES_KEY, JSON.stringify(others.concat(state.outcomes).slice(-60)));
@@ -327,6 +343,8 @@
 
   class Conversation {
     constructor(session) {
+      // Late responses from an earlier connection must use that connection's draft store.
+      this.drafts = state.drafts;
       this.key = "c" + (++convSeq);
       this.session = session;
       this.activeSessionId = session.id;
@@ -358,17 +376,25 @@
       this.highlight = null;
       this.searchOpen = false;
       this.searchQuery = "";
+      this.searchPage = 0;
       this.expanded = new Set();
       this.metaRequested = false;
     }
 
     get canSend() { return !this.isSending && !this.isLoading && !this.isLoadingOlder; }
-    get draft() { return state.drafts.get(this.activeSessionId) || ""; }
+    get draft() { return this.drafts.get(this.activeSessionId)?.text || ""; }
     set draft(value) {
-      if (value) state.drafts.set(this.activeSessionId, value);
-      else state.drafts.delete(this.activeSessionId);
+      writeDraft(this.drafts, this.activeSessionId, value, localWorkspaceEnabled ? Core.sessionTitle(this.session) : "");
     }
     get visibleMessages() { return this.messages.filter(Core.messageIsVisible); }
+  }
+
+  // A session ID can change during compaction without a user edit. Keep that edit's order.
+  let draftEditOrder = 0;
+  function writeDraft(drafts, id, text, title) {
+    if (drafts.get(id)?.text === text) return;
+    if (text) drafts.set(id, { text, title, order: ++draftEditOrder });
+    else drafts.delete(id);
   }
 
   function findConversation(id) {
@@ -384,10 +410,15 @@
 
   function setActiveSessionId(conv, id) {
     if (!id || id === conv.activeSessionId) return;
-    const draft = conv.draft;
-    state.drafts.delete(conv.activeSessionId);
+    const draft = conv.drafts.get(conv.activeSessionId);
+    conv.drafts.delete(conv.activeSessionId);
+    if (state.modal?.kind === "message-export" && state.modal.conversation === conv) state.modal = null;
     conv.activeSessionId = id;
-    if (draft) conv.draft = draft;
+    if (draft) {
+      const existing = conv.drafts.get(id);
+      if (existing && existing.text !== draft.text) conv.draft = existing.text + "\n\n" + draft.text;
+      else if (!existing || existing.order < draft.order) conv.drafts.set(id, draft);
+    }
     if (state.currentKey === conv.key && state.route.name === "session" && state.route.id !== id) {
       state.route = { name: "session", id };
       history.replaceState(null, "", "#/sessions/" + encodeURIComponent(id));
@@ -486,6 +517,7 @@
     const input = conv.draft.trim();
     const image = conv.pendingImage;
     if (!conv.canSend || conv.loadingPhoto || (!input && !image)) return;
+    const draftsAtSend = conv.drafts;
     const sessionAtSend = conv.activeSessionId;
     const knownIds = new Set(conv.messages.map((message) => message.id));
     const controller = new AbortController();
@@ -535,7 +567,7 @@
       try { applied = await refreshLatest(conv, sessionAtSend); } catch { applied = false; }
       // Never resend. Whatever the server did not save goes back into the composer.
       const missing = Core.missingParts({ knownIds, messages: conv.messages, input, hadImage: Boolean(image), confirmed: applied });
-      if (conv.activeSessionId !== sessionAtSend || missing.text || missing.image) {
+      if (draftsAtSend === state.drafts && (conv.activeSessionId !== sessionAtSend || missing.text || missing.image)) {
         restoreUnsent(conv, missing.text || !applied ? input : "", missing.image || !applied ? image : null);
       }
     } finally {
@@ -615,8 +647,9 @@
   }
 
   async function stopAndRevise(conv) {
+    const draftsAtStop = conv.drafts;
     const text = conv.revision.trim();
-    if (!text || !(await stopRun(conv))) return;
+    if (!text || !(await stopRun(conv)) || draftsAtStop !== state.drafts) return;
     if (conv.isSending) conv.revisionOverridesRestore = true;
     conv.draft = text;
     conv.revision = "";
@@ -685,7 +718,7 @@
       message: "会话和消息会从 Hermes 服务器删除。", confirmLabel: "删除", danger: true,
       async onConfirm() {
         await api().deleteSession(conv.activeSessionId);
-        state.drafts.delete(conv.activeSessionId);
+        conv.drafts.delete(conv.activeSessionId);
         state.remote.sessions = state.remote.sessions.filter((item) => item.id !== conv.activeSessionId);
         state.conversations.delete(conv.key);
         state.currentKey = null;
@@ -974,7 +1007,7 @@
     if (anySending()) { showAlert("暂时无法移除", "回复进行中，停止或完成后即可修改连接。"); return; }
     openModal({
       kind: "confirm", title: `移除“${state.conn.name || Core.hostOf(state.conn.url) || "自定义连接"}”？`,
-      message: "会从这个浏览器删除服务地址和 API 密钥。服务器上的会话与任务会保留。", confirmLabel: "移除", danger: true,
+      message: "会从这个浏览器删除连接设置并清除本页项目材料和文字草稿。请先导出需要保留的项目材料。服务器上的会话与任务会保留。", confirmLabel: "移除", danger: true,
       async onConfirm() {
         store.remove(KEYS.url);
         store.remove(KEYS.key);
@@ -1179,6 +1212,15 @@
     render();
   }
 
+  function downloadMarkdown(text, title) {
+    const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = (title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "hermes") + ".md";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
   async function copyText(text, done = "已复制") {
     try {
       await navigator.clipboard.writeText(text);
@@ -1194,6 +1236,9 @@
     const parts = String(hash || "").replace(/^#\/?/, "").split("/").filter(Boolean);
     const id = parts[1] ? safeDecode(parts[1]) : null;
     switch (parts[0]) {
+      case "search": return { name: "search", query: "", scope: "all", page: 0, reading: null };
+      case "drafts": return { name: "drafts" };
+      case "notebooks": return { name: "notebooks", project: id };
       case "inbox": return { name: "inbox" };
       case "sessions": return id ? { name: "session", id } : { name: "sessions" };
       case "jobs": return id ? { name: "job", id } : { name: "jobs" };
@@ -1211,9 +1256,15 @@
     else location.hash = hash;
   }
 
+  function isLocalRoute(route) {
+    return route?.name === "search" || route?.name === "drafts" || route?.name === "notebooks";
+  }
+
   let previousRoute = null;
   function onRoute() {
-    previousRoute = state.route;
+    if (state.modal?.localOnly) state.modal = null;
+    previousRoute = { name: state.route.name };
+    if (previousRoute.name === "drafts") draftQuery = "";
     state.route = parseRoute(location.hash);
     state.menu = null;
     enterRoute();
@@ -1223,6 +1274,15 @@
   /** Loads what a page needs, like the iOS views do when they appear. */
   function enterRoute() {
     const route = state.route;
+    if (isLocalRoute(route)) {
+      state.currentKey = null;
+      if (route.project && !notebook?.project(route.project)) {
+        history.replaceState(null, "", "#/notebooks");
+        route.project = null;
+      }
+      return;
+    }
+    if (isLocalRoute(previousRoute) && connectionValid() && state.connStatus === "unchecked") checkConnection();
     if (previousRoute && previousRoute.name === "session" && route.name !== "session") reloadSessions();
     if (!connectionValid()) return;
     const r = state.remote;
@@ -1257,6 +1317,7 @@
   // ------------------------------------------------------------------ rendering
 
   const ICONS = {
+    book: '<path d="M5 5a2 2 0 0 1 2-2h12v17H7a2 2 0 0 1-2-2V5zM5 18a2 2 0 0 1 2-2h12M9 7h6"/>',
     home: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>',
     chats: '<path d="M4 4.5h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9.5L5.5 18v-3.5H4a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z"/><path d="M20 9a2 2 0 0 1 2 2v5.5a2 2 0 0 1-2 2h-1V21l-3.5-2.5H12"/>',
     jobs: '<rect x="3" y="4.5" width="13" height="13" rx="2"/><path d="M7 3v3M12 3v3M3 9h13"/><circle cx="17.5" cy="17" r="4.5"/><path d="M17.5 15v2.3l1.5 1"/>',
@@ -1378,6 +1439,9 @@
     let view;
     if (!configured) view = settingsView(true);
     else if (split) view = sessionsSplit(route);
+    else if (route.name === "search") view = workspaceSearchView(route);
+    else if (route.name === "drafts") view = draftsView();
+    else if (route.name === "notebooks") view = notebookView();
     else if (route.name === "home") view = homeView();
     else if (route.name === "inbox") view = inboxView();
     else if (route.name === "jobs") view = jobsView();
@@ -1397,7 +1461,7 @@
     const approvals = inboxApprovals().length;
     const name = state.route.name;
     return [
-      { href: "#/", label: "工作台", icon: "home", active: name === "home" || name === "inbox", badge: approvals },
+      { href: "#/", label: "工作台", icon: "home", active: name === "home" || name === "inbox" || isLocalRoute(state.route), badge: approvals },
       { href: "#/sessions", label: "对话", icon: "chats", active: name === "sessions" || name === "session" },
       { href: "#/jobs", label: "定时任务", icon: "jobs", active: name === "jobs" || name === "job" },
       { href: "#/settings", label: "设置", icon: "settings", active: name === "settings" }
@@ -1409,6 +1473,7 @@
       case "connected": return { title: "已连接", tone: "success" };
       case "checking": return { title: "检测中", tone: "info" };
       case "offline": return { title: "连接失败", tone: "danger" };
+      case "unchecked": return { title: "本次未检测", tone: "neutral" };
       default: return { title: "未配置", tone: "warning" };
     }
   }
@@ -1459,6 +1524,11 @@
       <section class="section">
         ${sectionTitle("常用")}
         <div class="tiles">
+          <button class="card shortcut" data-open-library aria-haspopup="dialog">${tile("book", "accent")}<strong>研究写作台</strong><small>收藏、汇编与模板的合成样本</small></button>
+          <button class="card shortcut" data-open-review aria-haspopup="dialog">${tile("book", "info")}<strong>项目复盘演示</strong><small>本地合成样本</small></button>
+          <a class="card shortcut" href="#/search">${tile("search", "accent")}<strong>本页检索</strong><small>${localWorkspaceEnabled ? "查找项目材料和草稿" : "账号身份未验证"}</small></a>
+          <a class="card shortcut" href="#/drafts">${tile("pencil", "accent")}<strong>继续草稿</strong><small>${localWorkspaceEnabled ? draftCountLabel() : "账号身份未验证"}</small></a>
+          <a class="card shortcut" href="#/notebooks">${tile("book", "accent")}<strong>本机摘录本</strong><small>${notebook ? "项目摘录与手写资料" : "账号身份未验证"}</small></a>
           <a class="card shortcut" href="#/jobs">${tile("jobs", "info")}<strong>定时任务</strong><small>${jobs.loaded ? `${jobs.list.length} 个 · 运行中 ${running}` : jobs.error && jobs.error.kind === "relayRoute" ? "默认连接暂不支持" : "服务端任务"}</small></a>
           <a class="card shortcut" href="#/inbox">${tile("inbox", "accent")}<strong>收件箱</strong><small>待处理 ${Core.pendingCount(inboxApprovals().length, jobs.list)} · 结果 ${state.outcomes.length}</small></a>
         </div>
@@ -1625,6 +1695,7 @@
           ${menuOpen ? `<div class="menu right" role="menu">
             <button role="menuitem" data-act="conv-rename" ${busy ? "disabled" : ""}>${icon("pencil")}重命名</button>
             <button role="menuitem" data-act="conv-copy" ${visible.length ? "" : "disabled"}>${icon("copy")}复制已加载的记录</button>
+            <button role="menuitem" data-act="select-export" ${visible.length ? "" : "disabled"}>${icon("download")}选取消息导出…</button>
             <button role="menuitem" data-act="conv-download" ${visible.length ? "" : "disabled"}>${icon("download")}下载记录（Markdown）</button>
             <button role="menuitem" class="danger" data-act="conv-delete" ${busy ? "disabled" : ""}>${icon("trash")}删除服务端会话</button>
           </div>` : ""}</div>
@@ -1638,14 +1709,22 @@
 
   function searchPanel(conv, visible) {
     const entries = visible.map((message) => ({ id: message.id, label: Core.roleLabel(message), text: message.content }));
-    const hits = Core.messageSearchHits(entries, conv.searchQuery).slice(0, 50);
+    const { hits, total, page, pageCount } = Core.messageSearchPage(entries, conv.searchQuery, conv.searchPage);
+    conv.searchPage = page;
     let list = "";
     if (!conv.searchQuery.trim()) list = `<p class="search-note">输入关键词，点按结果回到对应消息。</p>`;
     else if (!hits.length) list = `<p class="search-note">没有找到“${esc(conv.searchQuery.trim())}”。</p>`;
     else list = hits.map((hit) => `<button class="hit" data-act="jump" data-id="${esc(hit.entry.id)}"><small>${esc(hit.entry.label)}</small><span>${esc(hit.before)}<mark>${esc(hit.match)}</mark>${esc(hit.after)}</span></button>`).join("");
     return `<div class="search-panel">
       <label class="search">${icon("search")}<input id="messageSearch" type="search" value="${esc(conv.searchQuery)}" placeholder="关键词" aria-label="查找已加载消息" autocomplete="off"></label>
-      <small class="muted">此服务端会话已加载的消息 · ${visible.length} 条；更早记录需先加载</small>
+      <small class="muted">仅查找此服务端会话已加载的消息 · ${visible.length} 条${conv.hasOlder ? "；更早记录需先加载" : ""}</small>
+      ${conv.searchQuery.trim() ? `<div class="search-results-head">
+        <small class="muted" role="status">匹配 ${total} 条消息${pageCount > 1 ? ` · 第 ${page + 1}/${pageCount} 页` : ""}</small>
+        ${pageCount > 1 ? `<div class="search-pagination">
+          <button id="searchPrevious" class="chip small" data-act="search-page" data-page="${page - 1}" ${page === 0 ? "disabled" : ""}>上一页</button>
+          <button id="searchNext" class="chip small" data-act="search-page" data-page="${page + 1}" ${page + 1 === pageCount ? "disabled" : ""}>下一页</button>
+        </div>` : ""}
+      </div>` : ""}
       <div class="hits">${list}</div>
     </div>`;
   }
@@ -1656,19 +1735,356 @@
     const failed = message.displayKind === "failed_turn";
     const badges = (highlighted ? badge("定位消息", "accent", "search") : "") + (failed ? badge("本轮未执行", "warning", "alert") : "");
     const id = esc(message.id);
-    const copy = `<button class="icon-btn tiny msg-copy" data-act="copy-message" data-id="${id}" aria-label="复制消息" title="复制消息">${icon("copy")}</button>`;
+    const tools = `<span class="msg-tools"><button class="icon-btn tiny" data-act="clip-message" data-id="${id}" aria-label="摘录到项目" title="摘录到项目">${icon("book")}</button><button class="icon-btn tiny" data-act="copy-message" data-id="${id}" aria-label="复制消息" title="复制消息">${icon("copy")}</button></span>`;
     const cls = `msg msg-${kind}${highlighted ? " highlighted" : ""}`;
     if (kind === "user") {
-      return `<div class="${cls}" data-mid="${id}">${badges ? `<div class="msg-badges">${badges}</div>` : ""}<div class="bubble">${esc(message.content)}</div>${copy}</div>`;
+      return `<div class="${cls}" data-mid="${id}">${badges ? `<div class="msg-badges">${badges}</div>` : ""}<div class="bubble">${esc(message.content)}</div>${tools}</div>`;
     }
     if (kind === "assistant") {
-      return `<div class="${cls}" data-mid="${id}"><div class="msg-head">${mark(22)}<strong>Hermes</strong>${badges}${copy}</div><div class="md">${markdown(message.content)}</div></div>`;
+      return `<div class="${cls}" data-mid="${id}"><div class="msg-head">${mark(22)}<strong>Hermes</strong>${badges}${tools}</div><div class="md">${markdown(message.content)}</div></div>`;
     }
     const long = message.content.length > 1600 || message.content.split("\n").length > 24;
     const expanded = conv.expanded.has(message.id);
-    return `<div class="${cls}" data-mid="${id}"><div class="msg-head small">${icon(kind === "tool" ? "wrench" : "gear")}<span class="ellipsis">${esc(Core.roleLabel(message))}</span>${badges}${copy}</div>
+    return `<div class="${cls}" data-mid="${id}"><div class="msg-head small">${icon(kind === "tool" ? "wrench" : "gear")}<span class="ellipsis">${esc(Core.roleLabel(message))}</span>${badges}${tools}</div>
       <div class="compact-body${long && !expanded ? " collapsed" : ""}">${esc(message.content)}</div>
       ${long ? `<button class="link-btn small" data-act="expand" data-id="${id}">${expanded ? "收起" : "展开全部"}</button>` : ""}</div>`;
+  }
+
+  // ---- selected message export
+
+  function openMessageExport(conv) {
+    if (!localWorkspaceEnabled) {
+      showAlert("选取导出已锁定", state.conn.mode === "default" ? "工作台中继未提供可验证的账号标识。" : "连接环境已变化，请刷新后重新开始。");
+      return;
+    }
+    const messages = conv.visibleMessages;
+    if (!messages.length) return;
+    scrollMemory.delete("export-options");
+    openModal({ kind: "message-export", localOnly: true, conversation: conv, sessionId: conv.activeSessionId,
+      title: Core.sessionTitle(conv.session), hasOlder: conv.hasOlder,
+      rows: messages.map((message, index) => ({ index, message, label: Core.exportRole(message), snippet: Core.snippet(message.content) })),
+      selected: new Set(), query: "", preview: null });
+  }
+
+  function exportMatches(modal) {
+    return modal.rows.filter(row => Core.matches(modal.query, [row.label, row.message.content]));
+  }
+
+  function messageExportView(modal) {
+    if (modal.preview !== null) {
+      return `<h2 id="exportHeading" tabindex="-1">核对导出内容</h2><p class="footnote">${modal.selected.size} 条消息 · 按会话顺序</p>
+        <pre class="export-preview" tabindex="0" aria-label="Markdown 文件全文">${esc(modal.preview)}</pre>
+        <div class="modal-actions"><button class="btn subtle" data-act="export-back">返回选择</button>
+        <button class="btn primary" data-act="export-download">${icon("download")}下载 Markdown</button></div>`;
+    }
+    const matches = exportMatches(modal);
+    const shownSelected = matches.filter(row => modal.selected.has(row.index)).length;
+    const hidden = modal.selected.size - shownSelected;
+    return `<h2>选取消息导出</h2><p class="modal-text">${esc(modal.title)}</p>
+      <p class="footnote">已加载 ${modal.rows.length} 条可见消息${modal.hasOlder ? "。导出更早的消息需先返回会话加载" : ""}。</p>
+      <label class="search">${icon("search")}<input id="exportQuery" type="search" autocomplete="off" autofocus
+        aria-label="筛选角色或正文" placeholder="筛选角色或正文" value="${esc(modal.query)}"></label>
+      <div class="export-status"><span role="status">已选 ${modal.selected.size} 条${hidden ? ` · ${hidden} 条在筛选外` : ""}</span>
+        <button class="link-btn" data-act="export-select-matches" ${matches.length === shownSelected ? "disabled" : ""}>选中当前 ${matches.length} 条</button>
+        <button class="link-btn" data-act="export-clear" ${modal.selected.size ? "" : "disabled"}>清空选择</button></div>
+      <div class="export-options" data-scroll="export-options">${matches.map(row => `<label class="export-row">
+        <input id="exportRow-${row.index}" type="checkbox" data-export-index="${row.index}" ${modal.selected.has(row.index) ? "checked" : ""}>
+        <span class="grow"><strong>${row.index + 1}. ${esc(row.label)}</strong><small class="clamp-2">${esc(row.snippet)}</small></span>
+      </label>`).join("") || `<p class="footnote">没有匹配的消息。</p>`}</div>
+      <div class="modal-actions"><button class="btn subtle" data-act="modal-close">取消</button>
+      <button class="btn primary" data-act="export-review" ${modal.selected.size ? "" : "disabled"}>预览所选内容</button></div>`;
+  }
+
+  function currentMessageExport() {
+    const modal = state.modal;
+    const conv = currentConversation();
+    return localWorkspaceEnabled && modal?.kind === "message-export" && modal.conversation === conv &&
+      modal.sessionId === conv?.activeSessionId ? modal : null;
+  }
+
+  // ---- read-only search over this document's local workspace
+
+  function* workspaceRecords() {
+    for (const item of notebook.allItems()) {
+      yield { kind: item.kind, key: item.kind + ":" + item.id, title: item.title, project: item.project,
+        role: item.role, note: item.note, text: item.content };
+    }
+    for (const [id, entry] of visibleDrafts()) {
+      yield { kind: "draft", key: "draft:" + id, title: draftTitle(id, entry), text: entry.text };
+    }
+  }
+
+  function workspaceResult(hit, index, reading) {
+    const { record, field, before, match, after } = hit;
+    const expanded = record.key === reading;
+    let source = "未发送草稿";
+    if (record.kind === "document") source = `手写资料 · ${record.project}`;
+    if (record.kind === "clip") source = `项目摘录 · ${record.project} · ${record.role}`;
+    return `<article class="card workspace-result" data-kind="${record.kind}">
+      <button class="result-toggle" id="workspaceHit-${index}" data-act="workspace-read" data-key="${esc(record.key)}" aria-expanded="${expanded}">
+        <small>${esc(source)}</small><strong>${esc(record.title)}</strong>
+        <span>${field} · ${esc(before)}<mark>${esc(match)}</mark>${esc(after)}</span>
+        <span class="link-btn small">${expanded ? "收起全文" : "阅读全文"}</span>
+      </button>
+      ${expanded ? `<div class="result-full"><div class="clip-text">${esc(record.text)}</div>
+        ${record.note ? `<div class="clip-note"><strong>笔记</strong><div class="clip-text">${esc(record.note)}</div></div>` : ""}</div>` : ""}
+    </article>`;
+  }
+
+  function workspaceSearchView(route) {
+    const header = pageHead("本页检索", "", "#/");
+    if (!localWorkspaceEnabled) {
+      const reason = state.conn.mode === "default" ? "工作台中继未提供可验证的账号标识。" : "连接环境已变化，请刷新后重新开始。";
+      return `<div class="page workspace-search">${header}${emptyState("search", "本页检索已锁定", reason)}</div>`;
+    }
+    const search = `<label class="search">${icon("search")}<input type="search" id="workspaceQuery" value="${esc(route.query)}"
+      autocomplete="off" aria-label="检索本页项目材料和草稿" placeholder="输入关键词"></label>`;
+    if (!route.query.trim()) {
+      return `<div class="page workspace-search">${header}${search}<p class="footnote">搜索本次连接的项目摘录、笔记、手写资料和未发送草稿。</p></div>`;
+    }
+    const { counts, hits, total, page, pageCount } = Core.workspaceSearchPage(workspaceRecords(), route.query, route.scope, route.page);
+    route.page = page;
+    const scopes = [["all", "全部", counts.clip + counts.document + counts.draft], ["clip", "项目摘录", counts.clip],
+      ["document", "手写资料", counts.document], ["draft", "草稿", counts.draft]];
+    const filters = scopes.map(([key, label, count]) => `<button id="workspaceScope-${key}" class="chip small${route.scope === key ? " selected" : ""}"
+      data-act="workspace-scope" data-scope="${key}" aria-pressed="${route.scope === key}">${label} ${count}</button>`).join("");
+    return `<div class="page workspace-search">${header}${search}
+      <div class="workspace-filters" role="group" aria-label="结果类型">${filters}</div>
+      <div class="list-head"><span role="status">匹配 ${total} 条${pageCount > 1 ? ` · 第 ${page + 1}/${pageCount} 页` : ""}</span>
+      ${pageCount > 1 ? `<div class="search-pagination">
+        <button id="workspacePrev" class="chip small" data-act="workspace-page" data-page="${page - 1}" ${page === 0 ? "disabled" : ""}>上一页</button>
+        <button id="workspaceNext" class="chip small" data-act="workspace-page" data-page="${page + 1}" ${page + 1 >= pageCount ? "disabled" : ""}>下一页</button></div>` : ""}</div>
+      ${total ? `<div class="stack">${hits.map((hit, i) => workspaceResult(hit, i, route.reading)).join("")}</div>` : emptyState("search", "没有匹配的内容", "试试其他关键词或结果类型。")}
+    </div>`;
+  }
+
+  // ---- local text drafts
+
+  function visibleDrafts() {
+    return Array.from(state.drafts).filter(([, entry]) => entry.text.trim())
+      .sort((a, b) => b[1].order - a[1].order);
+  }
+
+  function draftCountLabel() {
+    const count = visibleDrafts().length;
+    return count ? `${count} 份未发送文字` : "本页未发送的文字";
+  }
+
+  function draftTitle(id, entry) {
+    const session = state.remote.sessions.find(item => item.id === id) || findConversation(id)?.session;
+    return session ? Core.sessionTitle(session) : entry.title;
+  }
+
+  function draftsView() {
+    const header = pageHead("继续草稿", "", "#/");
+    if (!localWorkspaceEnabled) {
+      const reason = state.conn.mode === "default" ? "工作台中继未提供可验证的账号标识。" : "连接环境已变化，请刷新后重新开始。";
+      return `<div class="page drafts-page">${header}${emptyState("pencil", "草稿列表已锁定", reason)}</div>`;
+    }
+    const entries = visibleDrafts();
+    const rows = [];
+    for (const [id, entry] of entries) {
+      const title = draftTitle(id, entry);
+      if (!Core.matches(draftQuery, [title, entry.text])) continue;
+      rows.push(`<article class="card draft-card">
+        <h2 class="ellipsis">${esc(title)}</h2><p class="clamp-2">${esc(Core.snippet(entry.text))}</p>
+        <footer><button class="link-btn" data-act="edit-draft" data-id="${esc(id)}">续写草稿</button>
+        <a class="link-btn" href="${sessionHref(id)}">打开原会话</a>
+        <button class="link-btn danger" data-act="discard-draft" data-id="${esc(id)}">清除草稿</button></footer>
+      </article>`);
+    }
+    return `<div class="page drafts-page">${header}
+      <p class="footnote">文字仅保留在本页本次连接中，刷新、关闭或重新设置连接后清除。</p>
+      ${entries.length ? `<label class="search">${icon("search")}<input id="draftQuery" type="search" aria-label="搜索会话标题或草稿正文" placeholder="搜索会话标题或草稿正文" autocomplete="off" value="${esc(draftQuery)}"></label>
+      <p class="footnote" role="status">${draftQuery.trim() ? `找到 ${rows.length} / ${entries.length} 份草稿` : `${entries.length} 份草稿 · 最近修改优先`}</p>` : ""}
+      ${rows.length ? `<div class="stack">${rows.join("")}</div>` : entries.length ? emptyState("search", "没有匹配的草稿", "试试会话标题或正文中的其他词。") : emptyState("pencil", "还没有文字草稿", "在会话输入框写下文字，离开后可从这里继续。")}
+    </div>`;
+  }
+
+  function openDraftAction(id, discard) {
+    const entry = state.drafts.get(id);
+    if (!localWorkspaceEnabled || !entry) return;
+    const title = draftTitle(id, entry);
+    function checkCurrent() {
+      if (!localWorkspaceEnabled || state.drafts.get(id) !== entry) {
+        throw new Error("这份草稿已变化，请返回列表重新核对。");
+      }
+    }
+    if (discard) {
+      openModal({ kind: "confirm", localOnly: true, title: `清除「${title}」的文字草稿？`,
+        message: "只清除这段会话的未发送文字。", confirmLabel: "清除草稿", danger: true,
+        onConfirm() {
+          checkCurrent();
+          state.drafts.delete(id);
+          closeModal();
+        } });
+    } else {
+      openModal({ kind: "draft-editor", localOnly: true, title, value: entry.text,
+        onConfirm() {
+          checkCurrent();
+          if (!this.value.trim()) throw new Error("请输入文字，或返回列表选择「清除草稿」。");
+          writeDraft(state.drafts, id, this.value, title);
+          closeModal();
+        } });
+    }
+  }
+
+  // ---- local project notebooks
+
+  const notebookHref = id => "#/notebooks/" + enc(id);
+  const temporaryNotice = "当前连接未提供可验证的账号标识。摘录和手写资料仅在本页本次连接中可用。刷新、离开网页或重新保存连接前，请导出 Markdown。旧版摘录已隔离。";
+  const relayNotice = "工作台中继未提供可验证的账号标识，无法判断何时换号。摘录和手写资料已锁定。";
+  const changedNotice = "连接环境已变化，本页项目材料已清除。请刷新后重新开始。";
+  let notebook = null;
+  let notebookNotice = relayNotice;
+
+  let localWorkspaceEnabled = false;
+  let draftQuery = "";
+
+  function resetLocalWorkspace() {
+    if (state.modal?.localOnly) state.modal = null;
+    state.drafts.clear();
+    state.drafts = new Map();
+    draftQuery = "";
+    if (state.route.name === "search") state.route = parseRoute("#/search");
+    localWorkspaceEnabled = state.conn.mode === "custom" && connectionValid();
+    notebook = localWorkspaceEnabled ? HermesNotebooks.createTemporary() : null;
+    notebookNotice = notebook ? temporaryNotice : relayNotice;
+  }
+
+  function lockLocalWorkspace(cleanURL = true) {
+    localWorkspaceEnabled = false;
+    state.drafts.clear();
+    state.drafts = new Map();
+    for (const conv of state.conversations.values()) conv.drafts = state.drafts;
+    draftQuery = "";
+    if (state.route.name === "search") state.route = parseRoute("#/search");
+    // Clear private UI immediately, even during an input-method composition.
+    composing = false;
+    notebook = null;
+    notebookNotice = changedNotice;
+    if (state.modal?.localOnly) state.modal = null;
+    if (state.route.name === "notebooks") {
+      state.route.project = null;
+      if (cleanURL && location.hash !== "#/notebooks") history.replaceState(null, "", "#/notebooks");
+    }
+    render();
+  }
+
+  function notebookCard(clip) {
+    return `<article class="card clip-card">
+      <header><small>${esc(clip.role)} · ${esc(new Date(clip.savedAt).toLocaleDateString())} 摘录</small><h2>${esc(clip.title)}</h2></header>
+      <div class="clip-text">${esc(clip.content)}</div>
+      ${clip.note ? `<div class="clip-note"><strong>笔记</strong><div class="clip-text">${esc(clip.note)}</div></div>` : ""}
+      <footer><button class="link-btn" data-act="edit-clip" data-id="${clip.id}">编辑笔记与归属</button>
+      <button class="link-btn danger" data-act="delete-clip" data-id="${clip.id}">移除摘录</button></footer>
+    </article>`;
+  }
+
+  function documentCard(item) {
+    return `<article class="card clip-card document-card">
+      <header><small>手写资料</small><h2>${esc(item.title)}</h2></header>
+      <div class="clip-text">${esc(item.content)}</div>
+      <footer><button class="link-btn" data-act="edit-document" data-id="${item.id}">编辑资料</button>
+      <button class="link-btn danger" data-act="delete-document" data-id="${item.id}">移除资料</button></footer>
+    </article>`;
+  }
+
+  function notebookView() {
+    const view = notebook?.project(state.route.project);
+    const project = view?.name;
+    const header = pageHead(project || "本机摘录本", "", project ? "#/notebooks" : "#/");
+    const writeButton = `<button class="btn primary" data-act="new-document">${icon("pencil")}新建手写资料</button>`;
+    let body;
+    if (!notebook) body = emptyState("book", "摘录本已锁定", notebookNotice);
+    else if (!project) {
+      const projects = notebook.projects();
+      body = projects.length ? `<div class="group">${projects.map(item => `<a class="group-row" href="${esc(notebookHref(item.id))}">${tile("book", "accent", 30)}<strong class="grow ellipsis">${esc(item.name)}</strong><span>${item.count} 份材料</span>${icon("chevronRight")}</a>`).join("")}</div>`
+        : emptyState("book", "还没有项目摘录或手写资料", "新建一篇手写资料，或从会话中摘录消息。") + `<a class="btn subtle block" href="#/sessions">选择会话</a>`;
+      body = `<div class="notebook-bar">${writeButton}</div>` + body;
+    } else {
+      body = `<div class="notebook-bar"><span>${view.items.length} 份材料 · 按保存顺序</span><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button></div></div>
+        <div class="stack">${view.items.map(item => item.kind === "document" ? documentCard(item) : notebookCard(item)).join("")}</div>`;
+    }
+    return `<div class="page notebook-page">${header}${notebook ? `<p class="footnote">${esc(notebookNotice)}</p>` : ""}${body}</div>`;
+  }
+
+  function clipEditor(source, existing = null) {
+    if (!notebook) { showAlert("摘录本已锁定", notebookNotice); return; }
+    openModal({ kind: "clip-editor", localOnly: true, workspace: notebook, source, existing,
+      project: existing?.project || "", note: existing?.note || "", choices: notebook.projects() });
+  }
+
+  function documentEditor(existing = null) {
+    if (!notebook) return;
+    openModal({ kind: "document-editor", localOnly: true, workspace: notebook, existing,
+      project: existing?.project || notebook.project(state.route.project)?.name || "",
+      title: existing?.title || "", content: existing?.content || "", choices: notebook.projects() });
+  }
+
+  function projectField(modal) {
+    return `<label class="field"><span>项目名称</span><input id="clipProject" value="${esc(modal.project)}" list="clipProjects" maxlength="80" required autofocus autocomplete="off" placeholder="选择或输入新项目" ${modal.busy ? "disabled" : ""}></label>
+      <datalist id="clipProjects">${modal.choices.map(item => `<option value="${esc(item.name)}"></option>`).join("")}</datalist>`;
+  }
+
+  function documentForm(modal) {
+    return `<form data-form="document-editor"><h2>${modal.existing ? "编辑手写资料" : "新建手写资料"}</h2>
+      ${projectField(modal)}
+      <label class="field"><span>资料标题</span><input id="documentTitle" value="${esc(modal.title)}" maxlength="80" autocomplete="off" required></label>
+      <label class="field"><span>正文</span><textarea id="documentBody" rows="8" autocomplete="off" required>\n${esc(modal.content)}</textarea></label>
+      <p class="footnote">每篇最多 20,000 个字符。刷新前可从项目页导出 Markdown。</p>
+      ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
+      <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close">取消</button>
+      <button type="submit" class="btn primary">保存资料</button></div></form>`;
+  }
+
+  function saveDocument(modal) {
+    if (!notebook || modal.workspace !== notebook) throw new Error(changedNotice);
+    const projectId = notebook.saveDocument(modal.existing, modal.project, modal.title, modal.content);
+    closeModal();
+    go(notebookHref(projectId));
+  }
+
+  function clipForm(modal) {
+    const disabled = modal.busy ? "disabled" : "";
+    return `<form data-form="clip-editor"><h2>${modal.existing ? "编辑项目摘录" : "摘录到项目"}</h2>
+      <p class="footnote">${esc(temporaryNotice)}</p>
+      <details class="clip-preview"><summary>${esc(modal.source.title)} · ${esc(modal.source.role)} · 查看原文</summary><div class="clip-text">${esc(modal.source.content)}</div></details>
+      ${projectField(modal)}
+      <label class="field"><span>我的笔记（可选）</span><textarea id="clipNote" rows="3" maxlength="2000" ${disabled}>${esc(modal.note)}</textarea></label>
+      ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
+      <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${disabled}>取消</button>
+      <button type="submit" class="btn primary" ${disabled}>保存摘录</button></div></form>`;
+  }
+
+  function saveClip(modal) {
+    if (!notebook || modal.workspace !== notebook) throw new Error(changedNotice);
+    const projectId = modal.existing ? notebook.edit(modal.existing, modal.project, modal.note)
+      : notebook.capture(modal.source, modal.project, modal.note);
+    if (modal.existing) {
+      closeModal();
+      go(notebookHref(projectId));
+    } else openModal({ kind: "clip-saved", localOnly: true, project: modal.project.trim(), projectId });
+  }
+
+  function selectedItem(el) {
+    return notebook?.project(state.route.project)?.items.find(item => item.id === Number(el.dataset.id));
+  }
+
+  function confirmRemoveItem(el) {
+    const item = selectedItem(el);
+    if (!item) return;
+    const workspace = notebook;
+    const isDocument = item.kind === "document";
+    openModal({ kind: "confirm", localOnly: true, title: isDocument ? "移除这篇手写资料？" : "移除这条本机摘录？",
+      confirmLabel: "移除", danger: true,
+      message: isDocument ? `将从「${item.project}」移除「${item.title}」的全文。` : `将从「${item.project}」移除这份文字快照和笔记。来源会话保留。`,
+      onConfirm() {
+        if (!notebook || notebook !== workspace) throw new Error(changedNotice);
+        notebook.remove(item);
+        closeModal();
+        if (!notebook.project(state.route.project)) go("#/notebooks");
+      } });
   }
 
   function runStatus(conv) {
@@ -1686,7 +2102,7 @@
         <button class="pill tone-danger" data-act="stop-revise" ${conv.isStopping || !conv.revision.trim() ? "disabled" : ""}>停止并放进输入框</button></div></div>` : ""}
       <div class="composer">
         ${conv.pendingImage ? `<div class="thumb"><img src="${esc(conv.pendingImage)}" alt="待发送图片"><button class="thumb-remove" data-act="remove-image" aria-label="移除图片">${icon("x")}</button></div>` : ""}
-        <textarea id="draft" rows="1" data-grow placeholder="继续这段服务端会话…" aria-label="服务端会话消息">${esc(conv.draft)}</textarea>
+        <textarea id="draft" rows="1" autocomplete="off" data-grow placeholder="继续这段服务端会话…" aria-label="服务端会话消息">\n${esc(conv.draft)}</textarea>
         <div class="composer-bar">
           <label class="icon-btn${disabledPhoto ? " disabled" : ""}" title="添加图片" aria-label="添加图片"><input type="file" accept="image/*" data-file="image" hidden ${disabledPhoto ? "disabled" : ""}>${conv.loadingPhoto ? spinner() : icon("image")}</label>
           <span class="grow hint">${IS_MAC ? "⌘" : "Ctrl"}+Enter 发送</span>
@@ -1807,6 +2223,8 @@
       ${pageHead(setup ? "连接 Hermes" : "设置")}
       ${setup ? `<div class="card intro">${mark(44)}<div><strong>连接你自己的 Hermes</strong><p>填写服务地址和 API 密钥，或用另一台设备上的配对码添加。网页版只读写服务器上的会话和定时任务。</p></div></div>`
         : `<div class="card profile">${mark(48)}<span class="grow"><strong>${esc(connectionName())}</strong><small class="ellipsis">${esc(conn.mode === "default" ? workbenchURL : conn.url)}</small><small>${dot(status.tone)}${status.title}${state.models.length ? ` · ${state.models.length} 个模型名称` : ""}</small></span></div>`}
+      ${setup ? `<button class="btn subtle block" data-open-library aria-haspopup="dialog">打开研究写作台（合成数据）</button>` : ""}
+      ${setup ? `<button class="btn subtle block" data-open-review aria-haspopup="dialog">打开项目复盘演示（合成数据）</button>` : ""}
       <h3 class="group-title">连接</h3>
       <div class="group">
         ${rows.join("")}
@@ -1828,7 +2246,7 @@
         <p>在 ~/.hermes/.env 中设置 API_SERVER_ENABLED=true 和 API_SERVER_KEY，然后运行 hermes gateway。默认服务端口是 8642。远程连接使用 HTTPS；从网页直接连接时，服务需允许本页来源（CORS）。局域网 HTTP 地址请在本机运行 python3 web/serve.py 后使用。</p></details></div>
       <h3 class="group-title">关于 Hermes Web</h3>
       <div class="group"><div class="kv"><span>版本</span><span>${esc(Core.VERSION)}</span></div></div>
-      <p class="footnote">网页版处理服务端内容：会话、审批、运行状态和定时任务由你连接的服务器管理。iOS 的本机对话、项目、资料、消息库、本机草稿和 JSON 备份不在网页中。</p>
+      <p class="footnote">网页版处理服务端内容：会话、审批、运行状态和定时任务由你连接的服务器管理。iOS 的本机对话、项目、资料、消息库、本机对话草稿和 JSON 备份由 iOS 管理。网页的「继续草稿」只整理本页服务端会话的未发送文字。</p>
     </div>`;
   }
 
@@ -1841,6 +2259,8 @@
       <p class="footnote">服务根路径、以 /v1 结尾的地址和 Profile 路径都可以，例如 https://example.com/p/work/v1。</p>
       ${form.feedback ? `<p class="feedback ${form.ok ? "ok" : "bad"}" role="status">${icon(form.ok ? "checkCircle" : "alert")}<span>${esc(form.feedback)}</span></p>` : ""}
       ${form.models.length ? `<div class="model-list">${form.models.slice(0, 12).map((name) => `<span class="chip small">${esc(name)}</span>`).join("")}</div>` : ""}
+      ${localWorkspaceEnabled && visibleDrafts().length ? `<p class="footnote warning-text">保存连接将清除本页的未发送文字草稿。</p>` : ""}
+      ${notebook?.projects().length ? `<p class="footnote warning-text">保存连接将清除本页摘录和手写资料。需要保留时请先回到摘录本导出 Markdown。</p>` : ""}
       <div class="form-actions">
         ${connectionValid() ? `<button type="button" class="btn subtle" data-act="cancel-form">取消</button>` : ""}
         <button type="button" class="btn subtle" data-act="test-form" ${form.busy ? "disabled" : ""}>${form.busy ? spinner() : ""}测试连接</button>
@@ -1871,6 +2291,27 @@
           ${modal.error ? `<p class="feedback bad">${icon("alert")}<span>${esc(modal.error)}</span></p>` : ""}
           <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy ? "disabled" : ""}>取消</button>
           <button type="submit" class="btn primary" ${modal.busy || (modal.required && !modal.value.trim()) ? "disabled" : ""}>${modal.busy ? spinner() : ""}${esc(modal.confirmLabel)}</button></div></form>`;
+        break;
+      case "message-export":
+        body = messageExportView(modal);
+        break;
+      case "draft-editor":
+        body = `<form data-form="draft-editor"><h2>续写草稿</h2>
+          <label class="field"><span>${esc(modal.title)}</span><textarea id="draftEditor" rows="7" autocomplete="off" autofocus>\n${esc(modal.value)}</textarea></label>
+          ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
+          <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close">取消</button>
+          <button type="submit" class="btn primary">保存草稿</button></div></form>`;
+        break;
+      case "document-editor":
+        body = documentForm(modal);
+        break;
+      case "clip-editor":
+        body = clipForm(modal);
+        break;
+      case "clip-saved":
+        body = `<h2>已摘录到本页「${esc(modal.project)}」</h2><div class="modal-actions">
+          <button class="btn subtle" data-act="modal-close" autofocus>继续阅读</button>
+          <a class="btn primary" href="${esc(notebookHref(modal.projectId))}">打开摘录本</a></div>`;
         break;
       case "jobEditor":
         body = jobEditorView(modal);
@@ -1903,7 +2344,7 @@
         break;
       default: break;
     }
-    return `<div class="modal-backdrop" data-act="modal-backdrop"><div class="modal${modal.kind === "jobEditor" ? " wide" : ""}" role="dialog" aria-modal="true">${body}</div></div>`;
+    return `<div class="modal-backdrop" data-act="modal-backdrop"><div class="modal${["jobEditor", "message-export"].includes(modal.kind) ? " wide" : ""}" role="dialog" aria-modal="true">${body}</div></div>`;
   }
 
   function jobEditorView(modal) {
@@ -2056,6 +2497,50 @@
   }
 
   const actions = {
+    "clip-message": el => withConv(conv => {
+      const message = conv.visibleMessages.find(item => item.id === el.dataset.id);
+      if (message) clipEditor({ sessionId: conv.activeSessionId, messageId: message.id, title: Core.sessionTitle(conv.session),
+        role: Core.exportRole(message),
+        content: message.content });
+    }),
+    "new-document": () => documentEditor(),
+    "edit-document": el => {
+      const item = selectedItem(el);
+      if (item?.kind === "document") documentEditor(item);
+    },
+    "edit-clip": el => {
+      const clip = selectedItem(el);
+      if (clip?.kind === "clip") clipEditor(clip, clip);
+    },
+    "delete-clip": confirmRemoveItem,
+    "delete-document": confirmRemoveItem,
+    "export-notebook": () => {
+      const view = notebook?.project(state.route.project);
+      if (view?.items.length) downloadMarkdown(HermesNotebooks.markdown(view.name, view.items), view.name);
+    },
+    "workspace-read": el => {
+      const route = state.route;
+      if (!localWorkspaceEnabled || route.name !== "search") return;
+      route.reading = route.reading === el.dataset.key ? null : el.dataset.key;
+      render();
+    },
+    "workspace-scope": el => {
+      const route = state.route;
+      if (!localWorkspaceEnabled || route.name !== "search") return;
+      Object.assign(route, { scope: el.dataset.scope, page: 0, reading: null });
+      render();
+    },
+    "workspace-page": el => {
+      const route = state.route;
+      if (!localWorkspaceEnabled || route.name !== "search") return;
+      Object.assign(route, { page: Number(el.dataset.page), reading: null });
+      render();
+      if (document.getElementById(el.id)?.disabled) {
+        document.getElementById(el.id === "workspacePrev" ? "workspaceNext" : "workspacePrev")?.focus();
+      }
+    },
+    "edit-draft": el => openDraftAction(el.dataset.id, false),
+    "discard-draft": el => openDraftAction(el.dataset.id, true),
     "new-session": newSessionDialog,
     "reload-sessions": reloadSessions,
     "more-sessions": loadMoreSessions,
@@ -2078,19 +2563,58 @@
       render();
       if (conv.searchOpen) document.getElementById("messageSearch")?.focus();
     }),
+    "search-page": (el) => withConv((conv) => {
+      conv.searchPage = Number(el.dataset.page);
+      render();
+      // Keep keyboard focus in the controls when the clicked button reaches a boundary.
+      const target = document.getElementById(el.id);
+      if (!target || target.disabled) {
+        const other = document.getElementById(el.id === "searchNext" ? "searchPrevious" : "searchNext");
+        (other && !other.disabled ? other : document.getElementById("messageSearch"))?.focus();
+      }
+    }),
     jump: (el) => withConv((conv) => { conv.highlight = el.dataset.id; conv.jumpTo = el.dataset.id; conv.follow = false; render(); }),
     latest: () => withConv((conv) => { conv.follow = true; conv.highlight = null; render(); }),
     "conv-rename": () => withConv(renameDialog),
     "conv-delete": () => withConv(deleteDialog),
+    "select-export": () => withConv(openMessageExport),
+    "export-select-matches": () => {
+      const modal = currentMessageExport();
+      if (!modal || modal.preview !== null) return;
+      for (const row of exportMatches(modal)) modal.selected.add(row.index);
+      render();
+    },
+    "export-clear": () => {
+      const modal = currentMessageExport();
+      if (!modal || modal.preview !== null) return;
+      modal.selected.clear();
+      render();
+    },
+    "export-review": () => {
+      const modal = currentMessageExport();
+      if (!modal?.selected.size) return;
+      const messages = modal.rows.filter(row => modal.selected.has(row.index)).map(row => row.message);
+      modal.preview = Core.selectedTranscript(modal.title, messages);
+      render();
+      document.getElementById("exportHeading")?.focus();
+    },
+    "export-back": () => {
+      const modal = currentMessageExport();
+      if (!modal) return;
+      modal.preview = null;
+      render();
+      document.getElementById("exportQuery")?.focus();
+    },
+    "export-download": () => {
+      const modal = currentMessageExport();
+      if (!modal?.preview) return;
+      downloadMarkdown(modal.preview, modal.title + " - 所选消息");
+      closeModal();
+    },
     "conv-copy": () => withConv((conv) => { state.menu = null; copyText(Core.transcript(Core.sessionTitle(conv.session), conv.visibleMessages), "已复制已加载的记录"); }),
     "conv-download": () => withConv((conv) => {
       state.menu = null;
-      const blob = new Blob([Core.transcript(Core.sessionTitle(conv.session), conv.visibleMessages)], { type: "text/markdown;charset=utf-8" });
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
-      link.download = (Core.sessionTitle(conv.session).replace(/[\\/:*?"<>|]+/g, " ").trim() || "hermes") + ".md";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      downloadMarkdown(Core.transcript(Core.sessionTitle(conv.session), conv.visibleMessages), Core.sessionTitle(conv.session));
       render();
     }),
     "copy-message": (el) => withConv((conv) => {
@@ -2197,6 +2721,9 @@
     if (!form) return;
     event.preventDefault();
     switch (form.dataset.form) {
+      case "draft-editor": if (state.modal?.kind === "draft-editor") runModal(() => state.modal.onConfirm()); break;
+      case "document-editor": runModal(() => saveDocument(state.modal)); break;
+      case "clip-editor": runModal(() => saveClip(state.modal)); break;
       case "connection": saveForm(); break;
       case "prompt":
         if (state.modal && (!state.modal.required || state.modal.value.trim())) runModal(() => state.modal.onConfirm(state.modal.value));
@@ -2216,6 +2743,30 @@
     const el = event.target;
     const conv = currentConversation();
     switch (el.id) {
+      case "exportQuery": {
+        const modal = currentMessageExport();
+        if (modal) {
+          modal.query = el.value;
+          const list = app.querySelector(".export-options");
+          if (list) list.scrollTop = 0;
+          scheduleRender();
+        }
+        return;
+      }
+      case "workspaceQuery":
+        if (localWorkspaceEnabled && state.route.name === "search") {
+          Object.assign(state.route, { query: el.value, page: 0, reading: null });
+          scheduleRender();
+        }
+        return;
+      case "draftQuery": if (localWorkspaceEnabled) { draftQuery = el.value; scheduleRender(); } return;
+      case "draftEditor": if (state.modal?.kind === "draft-editor") state.modal.value = el.value; return;
+      case "clipProject":
+        if (state.modal?.kind === "clip-editor" || state.modal?.kind === "document-editor") state.modal.project = el.value;
+        return;
+      case "documentTitle": if (state.modal?.kind === "document-editor") state.modal.title = el.value; return;
+      case "documentBody": if (state.modal?.kind === "document-editor") state.modal.content = el.value; return;
+      case "clipNote": if (state.modal?.kind === "clip-editor") state.modal.note = el.value; return;
       case "draft":
         if (!conv) return;
         conv.draft = el.value;
@@ -2236,7 +2787,13 @@
         return;
       case "sessionQuery": state.remote.query = el.value; scheduleRender(); return;
       case "jobQuery": state.jobs.query = el.value; scheduleRender(); return;
-      case "messageSearch": if (conv) { conv.searchQuery = el.value; scheduleRender(); } return;
+      case "messageSearch":
+        if (conv) {
+          if (conv.searchQuery !== el.value) conv.searchPage = 0;
+          conv.searchQuery = el.value;
+          scheduleRender();
+        }
+        return;
       default: break;
     }
     if (el.dataset.bind) {
@@ -2249,7 +2806,14 @@
 
   document.addEventListener("change", (event) => {
     const el = event.target;
-    if (el.id === "appearance") {
+    if (el.hasAttribute("data-export-index")) {
+      const modal = currentMessageExport();
+      const index = Number(el.dataset.exportIndex);
+      if (!modal || modal.preview !== null || !modal.rows[index]) return;
+      if (el.checked) modal.selected.add(index);
+      else modal.selected.delete(index);
+      render();
+    } else if (el.id === "appearance") {
       state.appearance = el.value;
       if (el.value === "system") store.remove(KEYS.appearance); else store.set(KEYS.appearance, el.value);
       applyAppearance();
@@ -2312,6 +2876,16 @@
 
   document.addEventListener("visibilitychange", updatePoller);
   window.addEventListener("hashchange", onRoute);
+  // Invalidate on a config notification, without reading the old or new credential values.
+  window.addEventListener("storage", event => {
+    if (event.storageArea === localStorage && (event.key === null || [KEYS.mode, KEYS.url, KEYS.name, KEYS.key].includes(event.key))) {
+      lockLocalWorkspace();
+    }
+  });
+  window.addEventListener("pagehide", () => lockLocalWorkspace(false));
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) lockLocalWorkspace();
+  });
 
   // Closing the page ends open streams, and the server then stops those runs.
   window.addEventListener("beforeunload", (event) => {
@@ -2320,12 +2894,13 @@
 
   // ------------------------------------------------------------------ start
 
+  resetLocalWorkspace();
   applyAppearance();
   state.route = parseRoute(location.hash);
   state.outcomes = loadOutcomes();
   if (connectionValid()) {
-    state.connStatus = "checking";
-    checkConnection();
+    if (isLocalRoute(state.route)) state.connStatus = "unchecked";
+    else checkConnection();
   }
   enterRoute();
   render();

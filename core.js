@@ -11,7 +11,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const VERSION = "5.0.0";
+  const VERSION = "5.7.0";
 
   // ---------------------------------------------------------------- text helpers
 
@@ -267,6 +267,31 @@
 
   function transcript(title, messages) {
     return `# ${title}\n\n` + messages.map((message) => `## ${roleLabel(message)}\n\n${message.content}`).join("\n\n");
+  }
+
+  // All original text, including Markdown or HTML from the conversation, stays literal.
+  function markdownLiteral(text) {
+    let width = 3;
+    for (const run of text.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1);
+    const fence = "`".repeat(width);
+    return [fence + "text", text, fence].join("\n");
+  }
+
+  function markdownHeading(text) {
+    return text.replace(/\s+/g, " ").replace(/[\\`*_{}[\]()<>#!|~&]/g, "\\$&");
+  }
+
+  function exportRole(message) {
+    return roleLabel(message) + (message.displayKind === "failed_turn" ? "（本轮未执行）" : "");
+  }
+
+  // The picker supplies its reviewed messages in timeline order.
+  function selectedTranscript(title, messages) {
+    const parts = ["# " + markdownHeading(title)];
+    for (const message of messages) {
+      parts.push("## " + markdownHeading(exportRole(message)), markdownLiteral(message.content));
+    }
+    return parts.join("\n\n") + "\n";
   }
 
   // ---------------------------------------------------------------- scheduled jobs
@@ -1419,6 +1444,47 @@
     }).filter(Boolean);
   }
 
+  const MESSAGE_SEARCH_PAGE_SIZE = 50;
+
+  /** Search all supplied entries, but render at most one page of results at a time. */
+  function messageSearchPage(entries, query, requestedPage = 0) {
+    return paginateHits(messageSearchHits(entries, query), requestedPage);
+  }
+
+  function paginateHits(hits, requestedPage) {
+    const total = hits.length;
+    const pageCount = Math.ceil(total / MESSAGE_SEARCH_PAGE_SIZE);
+    const page = Math.max(0, Math.min(pageCount - 1, Number.isInteger(requestedPage) ? requestedPage : 0));
+    const start = page * MESSAGE_SEARCH_PAGE_SIZE;
+    return { total, page, pageCount, hits: hits.slice(start, start + MESSAGE_SEARCH_PAGE_SIZE) };
+  }
+
+  /** Search only the records supplied by the open local workspace. One hit per record. */
+  function workspaceSearchPage(records, query, scope, requestedPage) {
+    const counts = { clip: 0, document: 0, draft: 0 };
+    const hits = [];
+    const needle = query.trim();
+    if (needle) {
+      for (const record of records) {
+        let fields;
+        switch (record.kind) {
+          case "clip": fields = [["摘录正文", record.text], ["笔记", record.note], ["项目", record.project], ["来源会话", record.title], ["角色", record.role]]; break;
+          case "document": fields = [["资料正文", record.text], ["资料标题", record.title], ["项目", record.project]]; break;
+          case "draft": fields = [["草稿正文", record.text], ["会话", record.title]]; break;
+          default: continue;
+        }
+        const candidates = fields.map(([label, text]) => ({ label, text: text || "" }));
+        const [hit] = messageSearchHits(candidates, needle);
+        if (!hit) continue;
+        counts[record.kind]++;
+        if (scope === "all" || scope === record.kind) {
+          hits.push({ record, field: hit.entry.label, before: hit.before, match: hit.match, after: hit.after });
+        }
+      }
+    }
+    return { counts, ...paginateHits(hits, requestedPage) };
+  }
+
   return {
     VERSION,
     esc, matches, snippet, charCount, utf8Length,
@@ -1426,6 +1492,7 @@
     HermesError, errors, RELAY_ROUTES, relayAllows, routeLabel,
     normalizeSession, sessionTitle, mergeSessions, mergePinned, filterSessions,
     redactInlineImages, normalizeMessage, messageIsVisible, normalizeMessagePage, roleLabel, rowKind, transcript,
+    markdownLiteral, markdownHeading, exportRole, selectedTranscript,
     normalizeJob, jobIsPaused, jobNeedsAttention, jobLastStatusLabel, jobEditableSchedule, jobStatusLabel,
     JOB_FILTERS, jobFilter, jobStatusTone, filterJobs, jobOverview, dedupeJobs, jobCopyDraft,
     jobEditorFields, jobEditorCanSave, jobIsRunning, jobIsAttention, pendingCount,
@@ -1434,6 +1501,6 @@
     normalizeApproval, approvalActions, approvalChoiceAllowed, approvalProgress, approvalPaths,
     SSEParser, SessionStreamDecoder, sessionChatBody, missingParts, createClient,
     PAIRING_DEFAULT_NAME, encodePairing, decodePairing, pairingText,
-    qrEncode, qrSvg, renderMarkdown, markdownBlocks, inlineMarkdown, messageSearchHits
+    qrEncode, qrSvg, renderMarkdown, markdownBlocks, inlineMarkdown, messageSearchHits, messageSearchPage, workspaceSearchPage
   };
 });

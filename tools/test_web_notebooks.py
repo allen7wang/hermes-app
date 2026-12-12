@@ -132,7 +132,7 @@ def main(suite="notebooks"):
                     # Chrome can finish a small local download after the browser has reported success.
                     expected_files = 0 if suite in ("drafts", "search", "review", "library") else 1
                     for _ in range(100):
-                        files = list(downloads.glob("*.md"))
+                        files = list(downloads.glob("*.json" if suite == "project_backup" else "*.md"))
                         if len(files) >= expected_files:
                             break
                         time.sleep(0.05)
@@ -149,6 +149,9 @@ def main(suite="notebooks"):
                         assert export.startswith(prefix + "## 2. " + result["sourceTitle"] + "\n\n来源角色 · "), export[:300]
                         assert result["clip"] in export and export.endswith("```text\n合成摘录笔记\n```\n")
                         assert "只在别处" not in export and "mock-key" not in export and mock.base not in export
+                    elif suite == "project_backup":
+                        assert len(files) == 1 and files[0].name == "合成项目 - 项目备份.json", files
+                        assert files[0].read_bytes() == result["backupText"].encode("utf-8")
                     elif suite == "exports":
                         assert len(files) == 1 and files[0].name == "项目发布复盘 - 所选消息.md", files
                         assert files[0].read_bytes() == result["preview"].encode("utf-8"), "download differs from reviewed text"
@@ -171,6 +174,8 @@ def main(suite="notebooks"):
                         print("PASS downloaded Markdown contains both sources, full text and notes")
                     elif suite == "documents":
                         print("PASS downloaded UTF-8 file preserves authored text, fences, clip provenance and note; zero gateway writes")
+                    elif suite == "project_backup":
+                        print("PASS actual downloaded JSON matches preview and no gateway writes")
                     elif suite == "exports":
                         print("PASS selected UTF-8 download matches preview byte for byte")
                     elif suite == "transcript":

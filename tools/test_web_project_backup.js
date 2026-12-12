@@ -1,0 +1,78 @@
+"use strict";
+const action = name => '[data-act="' + name + '"]';
+const submitDocument = 'form[data-form=document-editor] [type=submit]';
+const submitImport = 'form[data-form=project-import] [type=submit]';
+async function selectBackup(text) {
+  const input = await element('[data-file="project-backup"]');
+  const frame = ui.contentWindow;
+  const data = new frame.DataTransfer();
+  data.items.add(new frame.File([text], "project.json", {type:"application/json"}));
+  input.files = data.files;
+  input.dispatchEvent(new frame.Event("change",{bubbles:true}));
+}
+async function testBackup() {
+  const project = "合成项目";
+  const body = "\n手写原文 <em>字面</em>\n";
+  await fill("#formURL", gateway);
+  await fill("#formKey", "mock-key");
+  await click('form[data-form=connection] [type=submit]');
+  await click('a[href="#/notebooks"]');
+  await click(action("new-document"));
+  await fill("#clipProject", project);
+  await fill("#documentTitle", "项目手记");
+  await fill("#documentBody", body);
+  await click(submitDocument);
+  await until(() => ui.contentDocument.querySelector(".document-card .clip-text")?.textContent === body, "created");
+  await navigateSession("s_release");
+  const clip = await capture(project,"合成来源备注");
+  await click(".modal a");
+  await until(() => ui.contentDocument.querySelectorAll(".clip-card").length === 2, "mixed project");
+  await fetch("/__offline__",{method:"POST"});
+  const before = await proxyCount();
+  // Capture the same Blob that goes to the real browser download.
+  let backupText;
+  const sourceURL = ui.contentWindow.URL;
+  const createURL = sourceURL.createObjectURL.bind(sourceURL);
+  sourceURL.createObjectURL = blob => {
+    if (blob.type.startsWith("application/json")) blob.text().then(text => {backupText=text;});
+    return createURL(blob);
+  };
+  await click(action("backup-project"));
+  await click(".modal " + action("modal-confirm"));
+  await until(() => backupText, "download backup");
+  const data=JSON.parse(backupText);
+  check(data.format==="hermes-workspace-project" && data.version===1 && data.items.length===2, "versioned two-item backup");
+  check(data.items[0].content===body && data.items[1].content===clip.text, "verbatim document and clip");
+  check(!backupText.includes("mock-key") && !backupText.includes(gateway) && !backupText.includes('"sessionId"') && !backupText.includes('"messageId"'), "connection/provenance identifiers not serialized");
+  passed.push("actual local JSON download contains mixed project with original text and no connection settings or remote IDs");
+  await click('.notebook-page a[href="#/notebooks"]');
+  await click(action("import-project"));
+  await selectBackup("{");
+  await until(() => ui.contentDocument.querySelector(".modal [role=alert]")?.textContent.includes("无法读取"),"invalid JSON");
+  check(ui.contentDocument.querySelector(submitImport).disabled, "bad JSON cannot restore");
+  await selectBackup(backupText);
+  await until(() => ui.contentDocument.querySelector(".modal [role=status]")?.textContent.includes("2 份材料"),"preview");
+  await click(submitImport);
+  await until(() => ui.contentDocument.querySelector(".modal [role=alert]")?.textContent.includes("同名"),"duplicate");
+  await fill("#backupProjectName","恢复副本");
+  await click(submitImport);
+  await until(() => ui.contentDocument.querySelector(".notebook-page h1")?.textContent === "恢复副本", "restored copy");
+  check(ui.contentDocument.querySelectorAll(".clip-card").length===2, "restored items");
+  check(ui.contentDocument.querySelector(".document-card .clip-text").textContent===body, "literal restore");
+  check(!ui.contentDocument.querySelector(".document-card em"),"markup remains text");
+  check(ui.contentDocument.querySelector(".clip-card:not(.document-card) header small").textContent.includes("已导入摘录"), "imported snapshot label");
+  check(await proxyCount()===before,"no gateway calls during offline import/export");
+  passed.push("invalid file rejected without mutation; same-name import rejected, explicit new project restores notes offline");
+  ui.style.width="390px";
+  ui.style.height="844px";
+  check(ui.contentDocument.documentElement.scrollWidth<=ui.contentWindow.innerWidth, "narrow workspace");
+  await click('.notebook-page a[href="#/notebooks"]');
+  await until(() => ui.contentDocument.querySelectorAll(".notebook-page .group-row").length===2, "original and copy retained");
+  const previous=ui.contentDocument;
+  ui.contentWindow.location.reload();
+  await until(() => ui.contentDocument!==previous && ui.contentDocument.querySelector(".notebook-page .empty-state"), "refresh clears workspace");
+  check(!ui.contentDocument.querySelector(".group-row[href^='#/notebooks/']"), "no automatic restore");
+  passed.push("restore is explicit, independent, browser transient; refresh still clears workspace");
+  return {passed,backupText};
+}
+testBackup().catch(error=>({error:error.stack||String(error)})).then(result=>fetch("/__result__",{method:"POST",body:JSON.stringify(result)}));

@@ -1221,6 +1221,15 @@
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
 
+  function downloadProjectBackup(text, title) {
+    const link = document.createElement("a");
+    const blob = new Blob([text], {type: "application/json;charset=utf-8"});
+    link.href = URL.createObjectURL(blob);
+    link.download = title.replace(/[\\/:*?"<>|]+/g, " ").trim() + " - 项目备份.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
   async function copyText(text, done = "已复制") {
     try {
       await navigator.clipboard.writeText(text);
@@ -1932,7 +1941,7 @@
   // ---- local project notebooks
 
   const notebookHref = id => "#/notebooks/" + enc(id);
-  const temporaryNotice = "当前连接未提供可验证的账号标识。摘录和手写资料仅在本页本次连接中可用。刷新、离开网页或重新保存连接前，请导出 Markdown。旧版摘录已隔离。";
+  const temporaryNotice = "当前连接未提供可验证的账号标识。摘录和手写资料仅在本页本次连接中可用。刷新、离开网页或重新保存连接前，请导出 Markdown 或项目备份。旧版摘录已隔离。";
   const relayNotice = "工作台中继未提供可验证的账号标识，无法判断何时换号。摘录和手写资料已锁定。";
   const changedNotice = "连接环境已变化，本页项目材料已清除。请刷新后重新开始。";
   let notebook = null;
@@ -1973,7 +1982,7 @@
 
   function notebookCard(clip) {
     return `<article class="card clip-card">
-      <header><small>${esc(clip.role)} · ${esc(new Date(clip.savedAt).toLocaleDateString())} 摘录</small><h2>${esc(clip.title)}</h2></header>
+      <header><small>${esc(clip.role)} · ${esc(new Date(clip.savedAt).toLocaleDateString())} ${clip.imported ? "已导入摘录" : "摘录"}</small><h2>${esc(clip.title)}</h2></header>
       <div class="clip-text">${esc(clip.content)}</div>
       ${clip.note ? `<div class="clip-note"><strong>笔记</strong><div class="clip-text">${esc(clip.note)}</div></div>` : ""}
       <footer><button class="link-btn" data-act="edit-clip" data-id="${clip.id}">编辑笔记与归属</button>
@@ -2001,12 +2010,51 @@
       const projects = notebook.projects();
       body = projects.length ? `<div class="group">${projects.map(item => `<a class="group-row" href="${esc(notebookHref(item.id))}">${tile("book", "accent", 30)}<strong class="grow ellipsis">${esc(item.name)}</strong><span>${item.count} 份材料</span>${icon("chevronRight")}</a>`).join("")}</div>`
         : emptyState("book", "还没有项目摘录或手写资料", "新建一篇手写资料，或从会话中摘录消息。") + `<a class="btn subtle block" href="#/sessions">选择会话</a>`;
-      body = `<div class="notebook-bar">${writeButton}</div>` + body;
+      body = `<div class="notebook-bar"><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="import-project">导入项目备份</button></div></div>` + body;
     } else {
-      body = `<div class="notebook-bar"><span>${view.items.length} 份材料 · 按保存顺序</span><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button></div></div>
+      body = `<div class="notebook-bar"><span>${view.items.length} 份材料 · 按保存顺序</span><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button><button class="btn subtle" data-act="backup-project">下载项目备份</button></div></div>
         <div class="stack">${view.items.map(item => item.kind === "document" ? documentCard(item) : notebookCard(item)).join("")}</div>`;
     }
     return `<div class="page notebook-page">${header}${notebook ? `<p class="footnote">${esc(notebookNotice)}</p>` : ""}${body}</div>`;
+  }
+
+  function importProject() {
+    if (!notebook || !localWorkspaceEnabled) return;
+    openModal({kind: "project-import", localOnly: true, workspace: notebook, parsed: null, text: "", name: ""});
+  }
+
+  async function readProjectFile(file) {
+    const modal = state.modal;
+    if (!modal || modal.kind !== "project-import" || modal.workspace !== notebook || !localWorkspaceEnabled) return;
+    modal.parsed = null;
+    modal.text = "";
+    await runModal(async () => {
+      if (file.size > HermesNotebooks.MAX_BACKUP_BYTES) throw new Error("项目备份最大 2 MiB。");
+      const text = await file.text();
+      if (state.modal !== modal || modal.workspace !== notebook || !localWorkspaceEnabled) return;
+      const parsed = HermesNotebooks.parseBackup(text);
+      modal.parsed = parsed;
+      modal.text = text;
+      modal.name = parsed.project;
+    });
+  }
+
+  function projectImportView(modal) {
+    return `<form data-form="project-import"><h2>导入项目备份</h2>
+      <p class="footnote">只在本页本次连接恢复为独立的新项目。请确认文件归属；不会续接远程会话、同步服务器或覆盖原资料。</p>
+      <label class="field"><span>选择项目 JSON 文件（最大 2 MiB）</span><input type="file" accept=".json,application/json" data-file="project-backup" ${modal.busy ? "disabled" : ""}></label>
+      ${modal.parsed ? `<p class="feedback ok" role="status">备份「${esc(modal.parsed.project)}」 · ${modal.parsed.items.length} 份材料 · 请核对后恢复</p>
+      <label class="field"><span>新项目名称</span><input id="backupProjectName" maxlength="80" required autocomplete="off" value="${esc(modal.name)}"></label>` : ""}
+      ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
+      <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy ? "disabled" : ""}>取消</button>
+      <button type="submit" class="btn primary" ${(!modal.parsed || modal.busy) ? "disabled" : ""}>恢复为新项目</button></div></form>`;
+  }
+
+  function saveProjectImport(modal) {
+    if (!modal.parsed || modal.workspace !== notebook || !localWorkspaceEnabled) throw new Error(changedNotice);
+    const id = notebook.restoreProject(modal.text, modal.name);
+    closeModal();
+    go(notebookHref(id));
   }
 
   function clipEditor(source, existing = null) {
@@ -2260,7 +2308,7 @@
       ${form.feedback ? `<p class="feedback ${form.ok ? "ok" : "bad"}" role="status">${icon(form.ok ? "checkCircle" : "alert")}<span>${esc(form.feedback)}</span></p>` : ""}
       ${form.models.length ? `<div class="model-list">${form.models.slice(0, 12).map((name) => `<span class="chip small">${esc(name)}</span>`).join("")}</div>` : ""}
       ${localWorkspaceEnabled && visibleDrafts().length ? `<p class="footnote warning-text">保存连接将清除本页的未发送文字草稿。</p>` : ""}
-      ${notebook?.projects().length ? `<p class="footnote warning-text">保存连接将清除本页摘录和手写资料。需要保留时请先回到摘录本导出 Markdown。</p>` : ""}
+      ${notebook?.projects().length ? `<p class="footnote warning-text">保存连接将清除本页摘录和手写资料。需要保留时请先回到摘录本导出 Markdown 或项目备份。</p>` : ""}
       <div class="form-actions">
         ${connectionValid() ? `<button type="button" class="btn subtle" data-act="cancel-form">取消</button>` : ""}
         <button type="button" class="btn subtle" data-act="test-form" ${form.busy ? "disabled" : ""}>${form.busy ? spinner() : ""}测试连接</button>
@@ -2301,6 +2349,9 @@
           ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
           <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close">取消</button>
           <button type="submit" class="btn primary">保存草稿</button></div></form>`;
+        break;
+      case "project-import":
+        body = projectImportView(modal);
         break;
       case "document-editor":
         body = documentForm(modal);
@@ -2514,6 +2565,24 @@
     },
     "delete-clip": confirmRemoveItem,
     "delete-document": confirmRemoveItem,
+    "import-project": importProject,
+    "backup-project": () => {
+      const workspace = notebook;
+      const projectId = state.route.project;
+      const view = workspace?.project(projectId);
+      if (!view?.items.length || !localWorkspaceEnabled) return;
+      openModal({kind: "confirm", localOnly: true, title: "下载项目 JSON 备份？",
+        message: "备份仅写到本机，不包括连接配置、API 密钥或服务端会话标识；其中原文可能包含敏感资料。请妥善保存。",
+        confirmLabel: "下载备份",
+        onConfirm() {
+          if (workspace !== notebook || !localWorkspaceEnabled) throw new Error(changedNotice);
+          const current = workspace.project(projectId);
+          if (!current?.items.length) throw new Error("项目已变化，请返回重新选择。");
+          downloadProjectBackup(HermesNotebooks.backup(current.name, current.items), current.name);
+          closeModal();
+        }
+      });
+    },
     "export-notebook": () => {
       const view = notebook?.project(state.route.project);
       if (view?.items.length) downloadMarkdown(HermesNotebooks.markdown(view.name, view.items), view.name);
@@ -2722,6 +2791,7 @@
     event.preventDefault();
     switch (form.dataset.form) {
       case "draft-editor": if (state.modal?.kind === "draft-editor") runModal(() => state.modal.onConfirm()); break;
+      case "project-import": if (state.modal?.kind === "project-import") runModal(() => saveProjectImport(state.modal)); break;
       case "document-editor": runModal(() => saveDocument(state.modal)); break;
       case "clip-editor": runModal(() => saveClip(state.modal)); break;
       case "connection": saveForm(); break;
@@ -2764,6 +2834,7 @@
       case "clipProject":
         if (state.modal?.kind === "clip-editor" || state.modal?.kind === "document-editor") state.modal.project = el.value;
         return;
+      case "backupProjectName": if (state.modal?.kind === "project-import") state.modal.name = el.value; return;
       case "documentTitle": if (state.modal?.kind === "document-editor") state.modal.title = el.value; return;
       case "documentBody": if (state.modal?.kind === "document-editor") state.modal.content = el.value; return;
       case "clipNote": if (state.modal?.kind === "clip-editor") state.modal.note = el.value; return;
@@ -2822,6 +2893,8 @@
       state.jobs.refreshSeconds = Number(el.value) || 0;
       store.set(KEYS.refresh, String(state.jobs.refreshSeconds));
       render();
+    } else if (el.dataset.file === "project-backup" && el.files[0]) {
+      readProjectFile(el.files[0]);
     } else if (el.dataset.file === "image" && el.files[0]) {
       const conv = currentConversation();
       if (conv) attachImage(conv, el.files[0]);

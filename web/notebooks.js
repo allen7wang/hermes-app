@@ -16,6 +16,56 @@ const HermesNotebooks = (() => {
     return { project: singleLine(project, "项目名称"), note };
   }
 
+  const MAX_BACKUP_BYTES = 2 * 1024 * 1024;
+
+  function parseBackup(text) {
+    if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > MAX_BACKUP_BYTES) {
+      throw new Error("项目备份最大 2 MiB。");
+    }
+    let raw;
+    try { raw = JSON.parse(text); } catch { throw new Error("无法读取项目 JSON 备份。"); }
+    if (!raw || raw.format !== "hermes-workspace-project" || raw.version !== 1 ||
+        typeof raw.project !== "string" || !Array.isArray(raw.items) || !raw.items.length || raw.items.length > 200) {
+      throw new Error("仅支持信使项目备份 v1（1–200 份材料）。");
+    }
+    const project = singleLine(raw.project, "项目名称");
+    let documents = 0, documentLength = 0;
+    const items = raw.items.map(item => {
+      if (!item || !["clip", "document"].includes(item.kind) || typeof item.title !== "string" ||
+          !item.title.trim() || item.title.length > 1000 || typeof item.content !== "string" ||
+          !item.content.trim() || !Number.isSafeInteger(item.savedAt) || item.savedAt < 0 ||
+          !Number.isFinite(new Date(item.savedAt).getTime())) throw new Error("项目备份包含无效材料。");
+      if (item.kind === "document") {
+        const title = singleLine(item.title, "资料标题");
+        documents++;
+        documentLength += item.content.length;
+        if (item.content.length > 20000 || documents > 20 || documentLength > 200000) {
+          throw new Error("手写资料超过当前项目容量限制。");
+        }
+        return { kind: "document", title, content: item.content, savedAt: item.savedAt };
+      }
+      if (item.content.length > 100000 || typeof item.note !== "string" || item.note.length > 2000 ||
+          typeof item.role !== "string" || !item.role.trim() || item.role.length > 500) {
+        throw new Error("备份摘录超过容量或缺少来源说明。");
+      }
+      return { kind: "clip", title: item.title, content: item.content, note: item.note,
+        role: item.role, savedAt: item.savedAt };
+    });
+    return { project, items };
+  }
+
+  function backup(project, items) {
+    // Exclude local object IDs, upstream session/message IDs, connection settings and API keys.
+    // User-authored text is retained verbatim; it may contain sensitive information.
+    const text = JSON.stringify({
+      format: "hermes-workspace-project", version: 1, project,
+      items: items.map(item => ({ kind: item.kind, title: item.title, content: item.content, savedAt: item.savedAt,
+        ...(item.kind === "clip" ? {role: item.role, note: item.note} : {}) })),
+    }, null, 2);
+    parseBackup(text);
+    return text;
+  }
+
   function createTemporary() {
     const items = new Map();
     const projectIds = new Map();
@@ -106,7 +156,20 @@ const HermesNotebooks = (() => {
       return null;
     }
 
-    return { capture, edit, saveDocument, remove, projects, project, allItems: () => items.values() };
+    function restoreProject(text, name) {
+      const restored = parseBackup(text); // Validate every item before making any change.
+      const destination = singleLine(name, "新项目名称");
+      if (projectIds.has(destination)) throw new Error("本页已有同名项目，请另取名称；不会合并或覆盖材料。");
+      const projectId = bookId(destination);
+      for (const [index, item] of restored.items.entries()) {
+        const id = ++nextId;
+        const source = item.kind === "clip" ? {sessionId: "restored-" + projectId, messageId: String(index), imported: true} : {};
+        items.set(id, {...item, ...source, id, project: destination});
+      }
+      return projectId;
+    }
+
+    return { capture, edit, saveDocument, remove, projects, project, restoreProject, allItems: () => items.values() };
   }
 
   const { markdownLiteral: literal, markdownHeading: heading } = window.HermesCore;
@@ -125,5 +188,5 @@ const HermesNotebooks = (() => {
     return parts.join("\n\n") + "\n";
   }
 
-  return { createTemporary, markdown };
+  return { createTemporary, markdown, backup, parseBackup, MAX_BACKUP_BYTES };
 })();

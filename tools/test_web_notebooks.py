@@ -130,9 +130,9 @@ def main(suite="notebooks"):
                     if "error" in result:
                         raise AssertionError(result["error"])
                     # Chrome can finish a small local download after the browser has reported success.
-                    expected_files = 0 if suite in ("drafts", "search", "review", "library") else 1
+                    expected_files = 0 if suite in ("drafts", "search", "review", "library", "vault") else 1
                     for _ in range(100):
-                        files = list(downloads.glob("*.json" if suite == "project_backup" else "*.md"))
+                        files = list(downloads.glob("*.json" if suite in ("project_backup", "vault_lifecycle") else "*.md"))
                         if len(files) >= expected_files:
                             break
                         time.sleep(0.05)
@@ -152,6 +152,9 @@ def main(suite="notebooks"):
                     elif suite == "project_backup":
                         assert len(files) == 1 and files[0].name == "合成项目 - 项目备份.json", files
                         assert files[0].read_bytes() == result["backupText"].encode("utf-8")
+                    elif suite == "vault_lifecycle":
+                        assert len(files) == 1 and files[0].name == "Hermes - 加密资料库备份.json", files
+                        assert files[0].read_bytes() == result["encrypted"].encode("utf-8")
                     elif suite == "exports":
                         assert len(files) == 1 and files[0].name == "项目发布复盘 - 所选消息.md", files
                         assert files[0].read_bytes() == result["preview"].encode("utf-8"), "download differs from reviewed text"
@@ -176,14 +179,18 @@ def main(suite="notebooks"):
                         print("PASS downloaded UTF-8 file preserves authored text, fences, clip provenance and note; zero gateway writes")
                     elif suite == "project_backup":
                         print("PASS actual downloaded JSON matches preview and no gateway writes")
+                    elif suite == "vault_lifecycle":
+                        print("PASS actual portable encrypted JSON matches backup and no gateway writes")
                     elif suite == "exports":
                         print("PASS selected UTF-8 download matches preview byte for byte")
                     elif suite == "transcript":
                         print("PASS original full transcript downloads in a fresh browser profile")
                     elif suite in ("review", "library"):
                         print(f"PASS {suite} generated no downloads or gateway writes")
-                    elif suite == "search":
-                        print("PASS search created no downloads or gateway writes")
+                    elif suite in ("search", "vault"):
+                        print(f"PASS {suite} created no downloads or gateway writes")
+                    elif suite == "project_crypto":
+                        print("PASS encrypted single-project compatibility; no gateway writes")
                     else:
                         print("PASS only the four explicit sends reached the synthetic gateway, once each")
                 finally:

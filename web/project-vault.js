@@ -1,7 +1,7 @@
 /* Explicit local vault independent of remote connection identity. Plaintext and key live only while unlocked. */
 "use strict";
 const HermesVault=(()=>{
- const SLOTS=['A','B','C'], MAX=4*1024*1024, FORMAT='hermes-local-project-vault', VERSION=1;
+ const SLOTS=['A','B','C'], MAX=4*1024*1024, MAX_BACKUP_BYTES=6*1024*1024, BACKUP_FORMAT='hermes-encrypted-vault-backup', FORMAT='hermes-local-project-vault', VERSION=1;
  const slots=()=>SLOTS.slice();
  const available=()=>typeof indexedDB!=='undefined'&&typeof crypto!=='undefined'&&!!crypto.subtle;
  const encoder=new TextEncoder();
@@ -16,7 +16,7 @@ const HermesVault=(()=>{
  function restore(text){
   if(typeof text!=='string'||encoder.encode(text).byteLength>MAX)throw Error('资料库容量超限。');
   let data;try{data=JSON.parse(text)}catch{throw Error('无法读取资料库。');}
-  if(!data||data.format!==FORMAT||data.version!==VERSION||!Array.isArray(data.projects)||data.projects.length>20)throw Error('资料库格式无效。');
+  if(!data||Object.keys(data).length!==3||data.format!==FORMAT||data.version!==VERSION||!Array.isArray(data.projects)||data.projects.length>20)throw Error('资料库格式无效。');
   const notebook=HermesNotebooks.createTemporary();
   for(const p of data.projects){
     const plain=JSON.stringify(p),parsed=HermesNotebooks.parseBackup(plain);notebook.restoreProject(plain,parsed.project);
@@ -88,7 +88,7 @@ const HermesVault=(()=>{
    request.onsuccess=()=>{
     const prior=request.result;
     // Compare-and-swap: creation requires absent; save requires exact version and stable salt.
-    const matches=expected===null?!prior:prior&&prior.revision===expected&&prior.salt instanceof Uint8Array&&prior.salt.length===record.salt.length&&prior.salt.every((v,i)=>v===record.salt[i]);
+    const matches=expected===null?!prior:prior&&prior.revision===expected.revision&&prior.salt instanceof Uint8Array&&prior.salt.length===expected.salt.length&&prior.salt.every((v,i)=>v===expected.salt[i]);
     if(!matches){reason='其它标签页已更改资料库；请保留项目备份，锁定后重新解锁核对。';tx.abort();return;}
     store.put(record);
    };
@@ -112,7 +112,73 @@ const HermesVault=(()=>{
  }
  async function save(access,notebook){
   const next={...access,revision:access.revision+1,savedText:snapshot(notebook)};
-  await write(await seal(next,next.savedText),access.revision);return next;
+  await write(await seal(next,next.savedText),access);return next;
  }
- return {available,summary,create,unlock,save,dirty,slots};
+ function base64(bytes){
+  let text='';for(let i=0;i<bytes.length;i+=8192)text+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(text);
+ }
+ function unbase64(value,length=null){
+  if(typeof value!=='string'||value.length>MAX_BACKUP_BYTES||!/^[A-Za-z0-9+/]+={0,2}$/.test(value))throw Error('加密资料库备份格式无效。');
+  let bytes;try{bytes=Uint8Array.from(atob(value),c=>c.charCodeAt(0));}catch{throw Error('加密资料库备份格式无效。');}
+  if((length!==null&&bytes.length!==length)||base64(bytes)!==value)throw Error('加密资料库备份格式无效。');
+  return bytes;
+ }
+ const backupAAD=encoder.encode(BACKUP_FORMAT+':1:PBKDF2-SHA256:AES256-GCM:600000');
+ function backupRecord(text){
+  if(typeof text!=='string'||encoder.encode(text).byteLength>MAX_BACKUP_BYTES)throw Error('整个资料库加密文件最大 6 MiB。');
+  let data;try{data=JSON.parse(text);}catch{throw Error('无法读取加密资料库文件。');}
+  if(!data||Object.keys(data).length!==5||data.format!==BACKUP_FORMAT||data.version!==1)throw Error('不支持的加密资料库备份格式。');
+  const salt=unbase64(data.salt,16),iv=unbase64(data.iv,12),ciphertext=unbase64(data.ciphertext);
+  if(ciphertext.length<17||ciphertext.length>MAX+16)throw Error('加密资料库容量无效。');
+  return {salt,iv,ciphertext};
+ }
+ async function backup(access,notebook,passphrase){
+  if(!access||!available())throw Error('请先解锁当前资料库。');
+  const text=snapshot(notebook),data=encoder.encode(text),salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+  try{
+   const key=await derive(passphrase,salt),ciphertext=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,tagLength:128,additionalData:backupAAD},key,data));
+   return JSON.stringify({format:BACKUP_FORMAT,version:1,salt:base64(salt),iv:base64(iv),ciphertext:base64(ciphertext)});
+  }finally{data.fill(0);}
+ }
+ async function previewBackup(text,passphrase){
+  const enc=backupRecord(text),key=await derive(passphrase,enc.salt);
+  let data;
+  try{
+   data=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:enc.iv,tagLength:128,additionalData:backupAAD},key,enc.ciphertext));
+   return restore(new TextDecoder('utf-8',{fatal:true}).decode(data));
+  }catch{throw Error('无法解密：口令不正确或备份已损坏。');}finally{data?.fill(0);}
+ }
+ async function restoreBackup(s,notebook,newPassphrase){
+  // create uses one atomic absent-slot CAS: no overwrite even after preview.
+  return create(s,newPassphrase,notebook);
+ }
+ async function checkAccess(access,passphrase){
+  const record=await read(access.slot);
+  if(!record||record.revision!==access.revision||record.salt.length!==access.salt.length||!record.salt.every((v,i)=>v===access.salt[i]))throw Error('其它标签页已更改资料库；请锁定后重新核对。');
+  const key=await derive(passphrase,record.salt);await unseal(record,key);
+ }
+ async function rotate(access,notebook,oldPassphrase,newPassphrase){
+  if(dirty(access,notebook))throw Error('请先保存当前资料库再轮换口令。');
+  if(oldPassphrase===newPassphrase)throw Error('新口令必须不同。');
+  await checkAccess(access,oldPassphrase);
+  const salt=crypto.getRandomValues(new Uint8Array(16)),key=await derive(newPassphrase,salt);
+  const next={...access,revision:access.revision+1,salt,key,savedText:snapshot(notebook)};
+  await write(await seal(next,next.savedText),access);return next;
+ }
+ async function remove(access,notebook,passphrase,confirmation){
+  if(confirmation!=='DELETE '+access.slot)throw Error('请输入准确的删除确认文字。');
+  if(dirty(access,notebook))throw Error('请先保存或明确放弃未保存修改。');
+  await checkAccess(access,passphrase);
+  const db=await open();
+  try{return await new Promise((resolve,reject)=>{
+   const tx=db.transaction('slots','readwrite'),store=tx.objectStore('slots'),req=store.get(access.slot);let reason='无法删除资料库。';
+   req.onsuccess=()=>{
+    const prior=req.result;if(!prior||prior.revision!==access.revision||!(prior.salt instanceof Uint8Array)||prior.salt.length!==access.salt.length||!prior.salt.every((v,i)=>v===access.salt[i])){
+     reason='其它标签页已更改资料库；删除已取消。';tx.abort();return;
+    }store.delete(access.slot);
+   };
+   tx.oncomplete=resolve;tx.onabort=()=>reject(Error(reason));tx.onerror=()=>{};
+  });}finally{db.close();}
+ }
+ return {available,summary,create,unlock,save,dirty,slots,MAX_BACKUP_BYTES,backup,backupRecord,previewBackup,restoreBackup,rotate,remove};
 })();

@@ -1822,7 +1822,7 @@
       yield { kind: item.kind, key: item.kind + ":" + item.id, title: item.title, project: item.project,
         role: item.role, note: item.note, text: item.content };
     }
-    for (const [id, entry] of visibleDrafts()) {
+    for (const [id, entry] of (vaultAccess?[]:visibleDrafts())) {
       yield { kind: "draft", key: "draft:" + id, title: draftTitle(id, entry), text: entry.text };
     }
   }
@@ -1853,7 +1853,7 @@
     const search = `<label class="search">${icon("search")}<input type="search" id="workspaceQuery" value="${esc(route.query)}"
       autocomplete="off" aria-label="检索本页项目材料和草稿" placeholder="输入关键词"></label>`;
     if (!route.query.trim()) {
-      return `<div class="page workspace-search">${header}${search}<p class="footnote">搜索本次连接的项目摘录、笔记、手写资料和未发送草稿。</p></div>`;
+      return `<div class="page workspace-search">${header}${search}<p class="footnote">${vaultAccess?"仅搜索当前已解锁资料库的项目摘录、笔记和手写资料。":"搜索本次连接的项目摘录、笔记、手写资料和未发送草稿。"}</p></div>`;
     }
     const { counts, hits, total, page, pageCount } = Core.workspaceSearchPage(workspaceRecords(), route.query, route.scope, route.page);
     route.page = page;
@@ -1950,13 +1950,32 @@
   const changedNotice = "连接环境已变化，本页项目材料已清除。请刷新后重新开始。";
   let notebook = null;
   let vaultAccess = null; // Unlocked key and snapshot; never persisted.
+  let vaultIdleMinutes=10, vaultDeadline=0, vaultTimer=null;
+  function stopVaultTimer(){clearTimeout(vaultTimer);vaultTimer=null;vaultDeadline=0;}
+  function checkVaultTimeout(){
+    if(!vaultAccess||!vaultDeadline)return;
+    if(Date.now()>=vaultDeadline){
+      stopVaultTimer();lockVault(true,"资料库因闲置超时锁定；未保存修改已放弃，已保存版本不变。");
+    } else {
+      clearTimeout(vaultTimer);vaultTimer=setTimeout(checkVaultTimeout,Math.max(1,vaultDeadline-Date.now()));
+    }
+  }
+  function touchVault(){
+    if(!vaultAccess)return;
+    if(vaultDeadline&&Date.now()>=vaultDeadline){checkVaultTimeout();return;}
+    vaultDeadline=Date.now()+vaultIdleMinutes*60000;checkVaultTimeout();
+  }
+  document.addEventListener("pointerdown",touchVault,true);
+  document.addEventListener("keydown",touchVault,true);
+  document.addEventListener("visibilitychange",checkVaultTimeout);
+  window.addEventListener("focus",checkVaultTimeout);
   let notebookNotice = relayNotice;
 
   let localWorkspaceEnabled = false;
   let draftQuery = "";
 
   function resetLocalWorkspace() {
-    vaultAccess = null;
+    stopVaultTimer();vaultAccess = null;
     if (state.modal?.localOnly) state.modal = null;
     state.drafts.clear();
     state.drafts = new Map();
@@ -1968,7 +1987,7 @@
   }
 
   function lockLocalWorkspace(cleanURL = true) {
-    vaultAccess = null;
+    stopVaultTimer();vaultAccess = null;
     localWorkspaceEnabled = false;
     state.drafts.clear();
     state.drafts = new Map();
@@ -2023,8 +2042,10 @@
         <div class="stack">${view.items.map(item => item.kind === "document" ? documentCard(item) : notebookCard(item)).join("")}</div>`;
     }
     const vaultPanel=notebook ? `<section class="card vault-panel"><h2>本机加密资料库</h2>
-      ${vaultAccess ? `<p>槽位 ${esc(vaultAccess.slot)} 已解锁 · 版本 ${vaultAccess.revision} · ${vaultDirty()?"有未保存修改":"已保存"}</p><button class="btn primary" data-act="vault-save" ${vaultDirty()?"":"disabled"}>保存到加密资料库</button> <button class="btn subtle" data-act="vault-lock">锁定资料库</button>`:
-          `<p>选用独立口令保存本机多个项目。不会验证或关联远程账号，默认仍为临时摘录本。</p><button class="btn subtle" data-act="vault-choose">打开本机资料库</button>`}
+      ${vaultAccess ? `<p>槽位 ${esc(vaultAccess.slot)} 已解锁 · 版本 ${vaultAccess.revision} · ${vaultDirty()?"有未保存修改":"已保存"}</p><button class="btn primary" data-act="vault-save" ${vaultDirty()?"":"disabled"}>保存到加密资料库</button> <button class="btn subtle" data-act="vault-lock">锁定资料库</button>
+          <div class="notebook-actions"><button class="btn subtle" data-act="vault-backup">加密备份整库</button><button class="btn subtle" data-act="vault-rotate" ${vaultDirty()?"disabled":""}>轮换口令</button><button class="btn danger" data-act="vault-delete" ${vaultDirty()?"disabled":""}>删除此槽位</button></div>
+          <label class="field"><span>闲置后自动锁定（未保存修改将丢失）</span><select id="vaultIdleMinutes">${[1,5,10,15,30].map(n=>`<option value="${n}" ${n===vaultIdleMinutes?"selected":""}>${n} 分钟</option>`).join("")}</select></label>`:
+          `<p>选用独立口令保存本机多个项目。不会验证或关联远程账号，默认仍为临时摘录本。</p><button class="btn subtle" data-act="vault-choose">打开本机资料库</button> <button class="btn subtle" data-act="vault-restore">恢复加密整库备份</button>`}
       </section>` : "";
     return `<div class="page notebook-page">${header}${notebook ? `<p class="footnote">${esc(notebookNotice)}</p>` : ""}${vaultPanel}${body}</div>`;
   }
@@ -2066,7 +2087,7 @@
       else access=await HermesVault.create(modal.slot,password,modal.workspace);
       if(state.modal!==modal||notebook!==modal.workspace||!localWorkspaceEnabled)return;
       if(restored)notebook=restored;
-      vaultAccess=access;
+      vaultAccess=access;touchVault();
       notebookNotice="本机加密资料库已解锁。修改后点「保存到加密资料库」提交新版本；未保存修改不会跨刷新保留。连接变化或刷新会锁定，不保存密码或连接设置。";
       closeModal();go("#/notebooks");
     });
@@ -2082,15 +2103,104 @@
         vaultAccess=next;closeModal();toast("加密资料库已保存");
       }});
   }
-  function lockVault(allowDiscard=false) {
+  function lockVault(allowDiscard=false, notice="资料库已锁定，已清除页内明文。") {
     if(!vaultAccess)return;
     if(vaultDirty()&&!allowDiscard){
       const access=vaultAccess;
       openModal({kind:"confirm",localOnly:true,title:"存在未保存修改",message:"建议先取消、保存加密版本或导出修改后的项目。若确认继续，将明确放弃仅本页未保存的修改；已有加密版本不变。",danger:true,confirmLabel:"放弃未保存修改并锁定",onConfirm(){if(vaultAccess!==access)throw Error(changedNotice);closeModal();lockVault(true);}});return;
     }
-    vaultAccess=null;notebook=HermesNotebooks.createTemporary();notebookNotice=temporaryNotice;
+    stopVaultTimer();vaultAccess=null;notebook=HermesNotebooks.createTemporary();notebookNotice=temporaryNotice;
+    composing=false;state.modal=null;
     // Replace the now-private project route synchronously; a pending hashchange must not close a newly opened unlock dialog.
-    history.replaceState(null,"","#/notebooks");onRoute();toast("资料库已锁定，已清除页内明文。");
+    history.replaceState(null,"","#/notebooks");onRoute();toast(notice);
+  }
+
+  function vaultAction(kind){
+    if(!vaultAccess||!localWorkspaceEnabled||!notebook)return;
+    if(kind!=="vault-backup"&&vaultDirty()){showAlert("请先保存","整库轮换或删除需要已保存版本。");return;}
+    openModal({kind,localOnly:true,workspace:notebook,access:vaultAccess});
+  }
+  function vaultActionView(modal){
+    const exporting=modal.kind==="vault-backup",deleting=modal.kind==="vault-delete",busy=modal.busy?"disabled":"";
+    const count=modal.workspace.projects().reduce((n,p)=>n+p.count,0);
+    return `<form data-form="vault-lifecycle"><h2>${exporting?"加密备份整库":deleting?"永久删除资料库 "+esc(modal.access.slot):"轮换资料库口令"}</h2>
+    <p class="footnote">${exporting?`将备份当前解锁槽位 ${esc(modal.access.slot)} 的 ${modal.workspace.projects().length} 个项目 / ${count} 份材料${vaultDirty()?"（含未保存修改）":""}；不包含连接配置或远程标识，使用独立备份口令。`:deleting?"删除只作用于当前槽位的已保存密文，不删除独立备份或其它槽位。不可撤销。需重新核对当前口令并输入删除确认。":"新口令加密当前已保存资料库，旧口令将无法解锁此槽位。已有独立备份不会更改。"}</p>
+    ${!exporting?`<label class="field"><span>当前资料库口令</span><input id="vaultCurrentPassword" type="password" required minlength="12" maxlength="256" autocomplete="off" ${busy}></label>`:""}
+    ${!deleting?`<label class="field"><span>${exporting?"独立备份口令":"新的资料库口令"}</span><input id="vaultNewPassword" type="password" required minlength="12" maxlength="256" autocomplete="off" ${busy}></label><label class="field"><span>再次输入</span><input id="vaultNewPasswordAgain" type="password" required minlength="12" maxlength="256" autocomplete="off" ${busy}></label>`:`<label class="field"><span>输入 DELETE ${esc(modal.access.slot)} 确认</span><input id="vaultDeleteConfirm" required autocomplete="off" maxlength="8" ${busy}></label>`}
+    ${modal.error?`<p class="feedback bad" role="alert">${esc(modal.error)}</p>`:""}<div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${busy}>取消</button><button type="submit" class="btn ${deleting?"danger":"primary"}" ${busy}>${exporting?"加密并下载":deleting?"确认永久删除":"确认轮换"}</button></div></form>`;
+  }
+  function submitVaultAction(modal){
+    const old=document.getElementById("vaultCurrentPassword")?.value||"",next=document.getElementById("vaultNewPassword")?.value||"",again=document.getElementById("vaultNewPasswordAgain")?.value||"",confirmation=document.getElementById("vaultDeleteConfirm")?.value||"";
+    return runModal(async()=>{
+      const current=()=>state.modal===modal&&vaultAccess===modal.access&&notebook===modal.workspace&&localWorkspaceEnabled;
+      if(!current())throw Error(changedNotice);
+      if(modal.kind!=="vault-delete"&&next!==again)throw Error("两次口令不一致。");
+      if(modal.kind==="vault-backup"){
+        const text=await HermesVault.backup(modal.access,modal.workspace,next);
+        if(!current())return;
+        const blob=new Blob([text],{type:"application/json;charset=utf-8"}),link=document.createElement("a");
+        link.href=URL.createObjectURL(blob);link.download="Hermes - 加密资料库备份.json";link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+        closeModal();toast("加密整库备份已下载");
+      }else if(modal.kind==="vault-rotate"){
+        const updated=await HermesVault.rotate(modal.access,modal.workspace,old,next);
+        if(!current())return;
+        vaultAccess=updated;touchVault();closeModal();toast("资料库口令已轮换");
+      }else{
+        await HermesVault.remove(modal.access,modal.workspace,old,confirmation);
+        if(!current())return;
+        lockVault(true,"此槽位已删除，其它槽位和备份不变。");
+      }
+    });
+  }
+  function beginVaultRestore(){
+    if(vaultAccess||!localWorkspaceEnabled||!notebook)return;
+    if(notebook.projects().length){showAlert("请先保留临时资料","恢复需空的临时摘录本；先导出当前资料，刷新或锁定后再恢复。");return;}
+    if(!HermesVault.available()){showAlert("资料库不可用","需要 HTTPS 或 localhost 与 IndexedDB。");return;}
+    openModal({kind:"vault-restore",localOnly:true,workspace:notebook,text:"",preview:null,slots:[]});
+  }
+  function vaultRestoreView(modal){
+    const busy=modal.busy?"disabled":"";
+    return `<form data-form="vault-restore"><h2>恢复加密整库备份</h2><p class="footnote">只恢复到空槽位；不会覆盖或读取其它槽位。备份口令仅在本页解密，核对后为新槽位设置独立口令。</p>
+    <label class="field"><span>选择加密资料库 JSON（最大 6 MiB）</span><input data-file="vault-backup" type="file" accept=".json,application/json" ${busy}></label>
+    ${modal.text&&!modal.preview?`<label class="field"><span>备份口令</span><input id="vaultBackupPassword" type="password" required minlength="12" maxlength="256" autocomplete="off" ${busy}></label><button type="button" class="btn subtle" data-act="vault-preview" ${busy}>解密预览</button>`:""}
+    ${modal.preview?`<p class="feedback ok" role="status">已核对 ${modal.preview.projects().length} 个项目 · ${modal.preview.projects().reduce((n,p)=>n+p.count,0)} 份材料</p><ul>${modal.preview.projects().map(p=>`<li>${esc(p.name)} · ${p.count} 份材料</li>`).join("")}</ul><label class="field"><span>恢复到空槽位</span><select required id="vaultRestoreSlot" ${busy}><option value="">选择空槽位</option>${modal.slots.map(s=>`<option value="${esc(s.slot)}" ${s.exists?"disabled":""}>${esc(s.slot)} · ${s.exists?"已有资料库":"空槽位"}</option>`).join("")}</select></label><label class="field"><span>新槽位口令</span><input id="vaultRestorePassword" type="password" minlength="12" maxlength="256" required autocomplete="off" ${busy}></label><label class="field"><span>再次输入</span><input id="vaultRestoreAgain" type="password" minlength="12" maxlength="256" required autocomplete="off" ${busy}></label>`:""}
+    ${modal.error?`<p class="feedback bad" role="alert">${esc(modal.error)}</p>`:""}<div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${busy}>取消</button><button type="submit" class="btn primary" ${!modal.preview||modal.busy?"disabled":""}>确认恢复到空槽位</button></div></form>`;
+  }
+  function readVaultBackup(file){
+    const modal=state.modal;
+    if(modal?.kind!=="vault-restore")return;
+    modal.text="";modal.preview=null;
+    return runModal(async()=>{
+      if(file.size>HermesVault.MAX_BACKUP_BYTES)throw Error("整个资料库加密文件最大 6 MiB。");
+      const text=await file.text();HermesVault.backupRecord(text);
+      if(state.modal===modal&&modal.workspace===notebook&&localWorkspaceEnabled&&!vaultAccess)modal.text=text;
+    });
+  }
+  function previewVaultBackup(){
+    const modal=state.modal,pass=document.getElementById("vaultBackupPassword")?.value||"";
+    if(modal?.kind!=="vault-restore"||!modal.text)return;
+    return runModal(async()=>{
+      const preview=await HermesVault.previewBackup(modal.text,pass),slots=await HermesVault.summary();
+      if(state.modal===modal&&modal.workspace===notebook&&!vaultAccess&&localWorkspaceEnabled){
+        modal.preview=preview;modal.slots=slots;
+        // The decrypted preview is short-lived even when no slot has been unlocked.
+        const expires=Date.now()+300000;modal.previewExpires=expires;
+        setTimeout(()=>{if(state.modal===modal&&modal.previewExpires===expires){modal.preview=null;modal.text="";modal.error="解密预览已过期，请重新选择文件。";render();}},300000);
+      }
+    });
+  }
+  function submitVaultRestore(modal){
+    const pass=document.getElementById("vaultRestorePassword")?.value||"",again=document.getElementById("vaultRestoreAgain")?.value||"",slot=document.getElementById("vaultRestoreSlot")?.value||"";
+    return runModal(async()=>{
+      if(state.modal!==modal||modal.workspace!==notebook||vaultAccess||!localWorkspaceEnabled||notebook.projects().length||!modal.preview||Date.now()>=modal.previewExpires)throw Error(changedNotice);
+      if(!modal.slots.some(s=>s.slot===slot&&!s.exists))throw Error("请选择空槽位。");
+      if(pass!==again)throw Error("两次口令不一致。");
+      const access=await HermesVault.restoreBackup(slot,modal.preview,pass);
+      if(state.modal!==modal||modal.workspace!==notebook||vaultAccess||!localWorkspaceEnabled)return;
+      notebook=modal.preview;vaultAccess=access;touchVault();
+      notebookNotice="恢复后的资料库已解锁并保存。独立于原备份和其它槽位。";
+      closeModal();go("#/notebooks");toast("已恢复加密资料库");
+    });
   }
 
   function importProject() {
@@ -2473,6 +2583,14 @@
       case "vault-access":
         body=vaultAccessView(modal);
         break;
+      case "vault-backup":
+      case "vault-rotate":
+      case "vault-delete":
+        body=vaultActionView(modal);
+        break;
+      case "vault-restore":
+        body=vaultRestoreView(modal);
+        break;
       case "project-encrypt":
         body = encryptProjectView(modal);
         break;
@@ -2696,6 +2814,11 @@
     "vault-select":selectVault,
     "vault-save":saveVaultDialog,
     "vault-lock":()=>lockVault(),
+    "vault-backup":()=>vaultAction("vault-backup"),
+    "vault-rotate":()=>vaultAction("vault-rotate"),
+    "vault-delete":()=>vaultAction("vault-delete"),
+    "vault-restore":beginVaultRestore,
+    "vault-preview":previewVaultBackup,
     "decrypt-file": decryptProjectFile,
     "encrypt-project": () => {
       if (!localWorkspaceEnabled || !notebook?.project(state.route.project)?.items.length) return;
@@ -2928,6 +3051,8 @@
     switch (form.dataset.form) {
       case "draft-editor": if (state.modal?.kind === "draft-editor") runModal(() => state.modal.onConfirm()); break;
       case "vault-access": if(state.modal?.kind==="vault-access")openVault(state.modal); break;
+      case "vault-lifecycle": if(["vault-backup","vault-rotate","vault-delete"].includes(state.modal?.kind))submitVaultAction(state.modal);break;
+      case "vault-restore": if(state.modal?.kind==="vault-restore")submitVaultRestore(state.modal);break;
       case "project-encrypt": if (state.modal?.kind === "project-encrypt") saveEncryptedProject(state.modal); break;
       case "project-import": if (state.modal?.kind === "project-import") runModal(() => saveProjectImport(state.modal)); break;
       case "document-editor": runModal(() => saveDocument(state.modal)); break;
@@ -3031,6 +3156,10 @@
       state.jobs.refreshSeconds = Number(el.value) || 0;
       store.set(KEYS.refresh, String(state.jobs.refreshSeconds));
       render();
+    } else if (el.id==="vaultIdleMinutes"&&vaultAccess) {
+      const minutes=Number(el.value);if([1,5,10,15,30].includes(minutes)){vaultIdleMinutes=minutes;touchVault();}
+    } else if (el.dataset.file==="vault-backup"&&el.files[0]) {
+      readVaultBackup(el.files[0]);
     } else if (el.dataset.file === "project-backup" && el.files[0]) {
       readProjectFile(el.files[0]);
     } else if (el.dataset.file === "image" && el.files[0]) {

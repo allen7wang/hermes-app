@@ -1,0 +1,23 @@
+"use strict";
+const test=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm");
+const {webcrypto}=require("node:crypto"),path=require("node:path");
+const ctx=vm.createContext({window:{HermesCore:require("../web/core.js")},crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,atob,btoa,indexedDB:{}});
+vm.runInContext(fs.readFileSync(path.join(__dirname,"../web/notebooks.js"),"utf8"),ctx);
+const V=vm.runInContext(fs.readFileSync(path.join(__dirname,"../web/project-vault.js"),"utf8")+"\nHermesVault;",ctx);
+const N=vm.runInContext("HermesNotebooks",ctx);
+test("portable authenticated encryption, independent format, strict envelope, bounded payload and complete projects",async()=>{
+ const p="synthetic-vault-backup-password",notebook=N.createTemporary();
+ notebook.saveDocument(null,"合成项目","合成标题","合成手写正文");
+ notebook.capture({sessionId:"synthetic-source-session",messageId:"synthetic-source-message",title:"合成摘录",role:"assistant",content:"合成摘录正文"},"合成项目","合成笔记");
+ const a=await V.backup({slot:"A"},notebook,p),b=await V.backup({slot:"A"},notebook,p);
+ assert.notEqual(a,b);assert.doesNotMatch(a,/合成|synthetic-vault|synthetic-source|sessionId|messageId/);
+ const copy=await V.previewBackup(a,p),rows=Array.from(copy.allItems(),x=>({kind:x.kind,title:x.title,content:x.content}));
+ assert.equal(JSON.stringify(rows),JSON.stringify(Array.from(notebook.allItems(),x=>({kind:x.kind,title:x.title,content:x.content}))));
+ const env=JSON.parse(a);
+ for(const bad of [{version:2},{salt:"!"},{iv:"AAAA"},{ciphertext:"AAAA"},{extra:1},{format:"hermes-workspace-project-encrypted"}])assert.throws(()=>V.backupRecord(JSON.stringify({...env,...bad})));
+ assert.throws(()=>V.backupRecord("x".repeat(V.MAX_BACKUP_BYTES+1)),/最大/);
+ await assert.rejects(V.backup(null,notebook,p),/先解锁/);
+ await assert.rejects(V.backup({slot:"A"},notebook,"short"),/12–256/);
+ const many=N.createTemporary();for(let i=0;i<21;i++)many.saveDocument(null,"合成项目"+i,"标题","正文");
+ await assert.rejects(V.backup({slot:"A"},many,p),/最多 20/);
+});

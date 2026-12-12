@@ -1,4 +1,4 @@
-# Hermes Web 5.7.0
+# Hermes Web 5.8.0
 
 信使 Hermes 的网页客户端，对齐 iOS 5.0 中所有与 Hermes 服务器相关的功能。界面中的版本号来自 `core.js` 的 `VERSION`。
 
@@ -11,6 +11,20 @@
 - **定时任务**：概览、状态筛选、搜索、前台定时刷新（失败后放慢）、详情、新建、编辑（只提交改动的字段）、复制为新任务、暂停与恢复、立即运行、删除。只调用 iOS 使用的接口。
 - **连接**：默认连接（工作台 Tailscale）保持原有行为；一个自定义连接可手动填写。配对码与 iOS 相同：在支持 `BarcodeDetector` 的浏览器中用相机或图片扫码，所有浏览器都可以粘贴配对码文字或带 `pair` 参数的链接；也可以显示当前自定义连接的配对码，让 iPhone 扫码添加。
 - **外观**：跟随系统、浅色或深色。
+
+## 材料核对
+
+首次打开网页点「试用备份核对（合成数据）」，或在「工作台 → 常用」点「备份核对演示」。示例中的两份「走访计划」分别写了周五上午和下午。点「定位差异」可依次查看两边标出的文字。示例不需要连接或选择文件。
+
+检查自己的本机材料时，沿用已有自定义连接的「本机摘录本」。可从以下入口进入。
+
+- **单项目备份**。点「导入项目备份」，手动选取文件。格式校验通过后点「查看备份材料」，加密文件需先成功解密。可以只看原文，或选一个本页项目对照。
+- **整库备份**。从「恢复加密整库备份」解密预览后，点「查看备份材料」。在「查看项目」切换项目，只能在这份备份内对照。空库没有材料入口。整库预览 5 分钟后过期。
+- **本页项目**。本页至少有两个项目时，在项目详情点「对照项目」。刚好两个项目时直接显示对照，更多项目则自行选择右侧项目。
+
+每页显示 25 项，可按标题、全文、角色或笔记查找，再按类型、对照结果和进度缩小范围。两边保存时间相同、类型和角色相同、标题或正文有一项相同且能唯一配对时，文字变化标为「疑似修订」。同名但难以配对的材料成组展示，需查看两侧原文。项目备份没有稳定消息编号，保存时间也不能指明哪份更新。高亮覆盖共同开头和结尾之间的区域，多处变化时可能包括中间未变的文字。
+
+点「已核对」或「待复查」可做标记，再点一次撤销。「下一项未核对」只在当前筛选范围内跳转。总计按本次对照的组数计算。标记按项目和对照方向分开，关闭窗口即清空。核对不写入文件或资料库，筛选也不会缩小恢复范围。关闭核对后仍须在原界面单独确认，单项目恢复为独立副本，整库只恢复到空槽位。默认工作台中继的本机材料入口仍锁定。
 
 ## 研究写作台
 
@@ -118,7 +132,7 @@
 
 ## 运行包文件
 
-网页运行文件为 `index.html`、`styles.css`、`core.js`、`notebooks.js`、`review.js`、`research-library.js`、`app.js`，需位于同一目录。从私有工作台打开时，服务必须是 HTTPS，并允许对应工作台来源（CORS）；局域网 HTTP 仍用本机代理。
+网页运行文件为 `index.html`、`styles.css`、`core.js`、`research-library.js`、`notebooks.js`、`backup-review.js`、`project-crypto.js`、`project-vault.js`、`review.js`、`app.js`，需位于同一目录。从私有工作台打开时，服务必须是 HTTPS，并允许对应工作台来源（CORS）；局域网 HTTP 仍用本机代理。
 
 ## 本机运行
 
@@ -137,6 +151,12 @@ python3 web/protocol_test.py
 手写资料、本页检索、选取导出、草稿和摘录本的浏览器验收使用本机 Chrome / Chromium、临时浏览器配置和回环模拟网关，各自覆盖同一地址下的合成账号切换。导出验收另以独立临时配置核对原有整段下载。
 
 ```sh
+node --test --test-concurrency=1 tools/test_backup_review.js tools/test_project_backup_limits.js tools/test_project_crypto.js tools/test_vault_backup_format.js
+PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_backup_review.py
+PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_project_backup.py
+PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_project_crypto.py
+PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_vault.py
+PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_vault_lifecycle.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_library.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_review.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_documents.py

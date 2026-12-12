@@ -24,8 +24,13 @@ async function testEncryptedBackup(){
  await fill("#decryptProjectPassword","wrong-password-2026");await click(action("decrypt-file"));
  await until(()=>ui.contentDocument.querySelector(".modal [role=alert]")?.textContent.includes("无法解密"),"wrong passphrase");
  check(ui.contentDocument.querySelector('form[data-form=project-import] [type=submit]').disabled,"cannot restore failed password");
+ check(!ui.contentDocument.querySelector(action("inspect-backup")),"rejected input has no reader");
  await fill("#decryptProjectPassword",password);await click(action("decrypt-file"));
  await until(()=>ui.contentDocument.querySelector(".modal [role=status]")?.textContent.includes("1 份材料"),"decrypted preview");
+ await click(action("inspect-backup"));
+ check((await element(".inspect-body")).textContent===body,"read decrypted material as literal text");
+ await click("#inspectClose");
+ check(!ui.contentDocument.querySelector("#backupReview"),"reader removed before restore");
  await fill("#backupProjectName","加密副本");await click('form[data-form=project-import] [type=submit]');
  await until(()=>ui.contentDocument.querySelector(".notebook-page h1")?.textContent==="加密副本","restored copy");
  check(ui.contentDocument.querySelector(".document-card .clip-text").textContent===body,"literal document");

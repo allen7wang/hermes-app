@@ -1190,6 +1190,7 @@
   // ------------------------------------------------------------------ dialogs and notices
 
   function openModal(modal) {
+    HermesBackupReview.close();
     state.menu = null;
     state.modal = Object.assign({ busy: false, error: "" }, modal);
     render();
@@ -1200,6 +1201,7 @@
   }
 
   function closeModal() {
+    HermesBackupReview.close();
     state.modal = null;
     render();
   }
@@ -1275,6 +1277,7 @@
 
   let previousRoute = null;
   function onRoute() {
+    HermesBackupReview.close();
     if (state.modal?.localOnly) state.modal = null;
     previousRoute = { name: state.route.name };
     if (previousRoute.name === "drafts") draftQuery = "";
@@ -1537,6 +1540,7 @@
       <section class="section">
         ${sectionTitle("常用")}
         <div class="tiles">
+          <button class="card shortcut" data-act="sample-backup" aria-haspopup="dialog">${tile("book", "info")}<strong>备份核对演示</strong><small>合成样本 · 查看材料差异</small></button>
           <button class="card shortcut" data-open-library aria-haspopup="dialog">${tile("book", "accent")}<strong>研究写作台</strong><small>收藏、汇编与模板的合成样本</small></button>
           <button class="card shortcut" data-open-review aria-haspopup="dialog">${tile("book", "info")}<strong>项目复盘演示</strong><small>本地合成样本</small></button>
           <a class="card shortcut" href="#/search">${tile("search", "accent")}<strong>本页检索</strong><small>${localWorkspaceEnabled ? "查找项目材料和草稿" : "账号身份未验证"}</small></a>
@@ -1975,6 +1979,7 @@
   let draftQuery = "";
 
   function resetLocalWorkspace() {
+    HermesBackupReview.close();
     stopVaultTimer();vaultAccess = null;
     if (state.modal?.localOnly) state.modal = null;
     state.drafts.clear();
@@ -1987,6 +1992,7 @@
   }
 
   function lockLocalWorkspace(cleanURL = true) {
+    HermesBackupReview.close();
     stopVaultTimer();vaultAccess = null;
     localWorkspaceEnabled = false;
     state.drafts.clear();
@@ -2038,7 +2044,7 @@
         : emptyState("book", "还没有项目摘录或手写资料", "新建一篇手写资料，或从会话中摘录消息。") + `<a class="btn subtle block" href="#/sessions">选择会话</a>`;
       body = `<div class="notebook-bar"><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="import-project">导入项目备份</button></div></div>` + body;
     } else {
-      body = `<div class="notebook-bar"><span>${view.items.length} 份材料 · 按保存顺序</span><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button><button class="btn subtle" data-act="backup-project">下载项目备份</button><button class="btn subtle" data-act="encrypt-project">加密备份</button></div></div>
+      body = `<div class="notebook-bar"><span>${view.items.length} 份材料 · 按保存顺序</span><div class="notebook-actions">${writeButton}${notebook.projects().length > 1 ? `<button class="btn subtle" data-act="compare-project" aria-haspopup="dialog">对照项目</button>` : ""}<button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button><button class="btn subtle" data-act="backup-project">下载项目备份</button><button class="btn subtle" data-act="encrypt-project">加密备份</button></div></div>
         <div class="stack">${view.items.map(item => item.kind === "document" ? documentCard(item) : notebookCard(item)).join("")}</div>`;
     }
     const vaultPanel=notebook ? `<section class="card vault-panel"><h2>本机加密资料库</h2>
@@ -2163,7 +2169,7 @@
     return `<form data-form="vault-restore"><h2>恢复加密整库备份</h2><p class="footnote">只恢复到空槽位；不会覆盖或读取其它槽位。备份口令仅在本页解密，核对后为新槽位设置独立口令。</p>
     <label class="field"><span>选择加密资料库 JSON（最大 6 MiB）</span><input data-file="vault-backup" type="file" accept=".json,application/json" ${busy}></label>
     ${modal.text&&!modal.preview?`<label class="field"><span>备份口令</span><input id="vaultBackupPassword" type="password" required minlength="12" maxlength="256" autocomplete="off" ${busy}></label><button type="button" class="btn subtle" data-act="vault-preview" ${busy}>解密预览</button>`:""}
-    ${modal.preview?`<p class="feedback ok" role="status">已核对 ${modal.preview.projects().length} 个项目 · ${modal.preview.projects().reduce((n,p)=>n+p.count,0)} 份材料</p><ul>${modal.preview.projects().map(p=>`<li>${esc(p.name)} · ${p.count} 份材料</li>`).join("")}</ul><label class="field"><span>恢复到空槽位</span><select required id="vaultRestoreSlot" ${busy}><option value="">选择空槽位</option>${modal.slots.map(s=>`<option value="${esc(s.slot)}" ${s.exists?"disabled":""}>${esc(s.slot)} · ${s.exists?"已有资料库":"空槽位"}</option>`).join("")}</select></label><label class="field"><span>新槽位口令</span><input id="vaultRestorePassword" type="password" minlength="12" maxlength="256" required autocomplete="off" ${busy}></label><label class="field"><span>再次输入</span><input id="vaultRestoreAgain" type="password" minlength="12" maxlength="256" required autocomplete="off" ${busy}></label>`:""}
+    ${modal.preview?`<p class="feedback ok" role="status">已核对 ${modal.preview.projects().length} 个项目 · ${modal.preview.projects().reduce((n,p)=>n+p.count,0)} 份材料</p>${modal.preview.projects().length ? `<button type="button" class="btn subtle" data-act="inspect-backup" aria-haspopup="dialog" ${busy}>查看备份材料</button>` : ""}<ul>${modal.preview.projects().map(p=>`<li>${esc(p.name)} · ${p.count} 份材料</li>`).join("")}</ul><label class="field"><span>恢复到空槽位</span><select required id="vaultRestoreSlot" ${busy}><option value="">选择空槽位</option>${modal.slots.map(s=>`<option value="${esc(s.slot)}" ${s.exists?"disabled":""}>${esc(s.slot)} · ${s.exists?"已有资料库":"空槽位"}</option>`).join("")}</select></label><label class="field"><span>新槽位口令</span><input id="vaultRestorePassword" type="password" minlength="12" maxlength="256" required autocomplete="off" ${busy}></label><label class="field"><span>再次输入</span><input id="vaultRestoreAgain" type="password" minlength="12" maxlength="256" required autocomplete="off" ${busy}></label>`:""}
     ${modal.error?`<p class="feedback bad" role="alert">${esc(modal.error)}</p>`:""}<div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${busy}>取消</button><button type="submit" class="btn primary" ${!modal.preview||modal.busy?"disabled":""}>确认恢复到空槽位</button></div></form>`;
   }
   function readVaultBackup(file){
@@ -2185,7 +2191,7 @@
         modal.preview=preview;modal.slots=slots;
         // The decrypted preview is short-lived even when no slot has been unlocked.
         const expires=Date.now()+300000;modal.previewExpires=expires;
-        setTimeout(()=>{if(state.modal===modal&&modal.previewExpires===expires){modal.preview=null;modal.text="";modal.error="解密预览已过期，请重新选择文件。";render();}},300000);
+        setTimeout(()=>{if(state.modal===modal&&modal.previewExpires===expires){HermesBackupReview.close();modal.preview=null;modal.text="";modal.error="解密预览已过期，请重新选择文件。";render();}},300000);
       }
     });
   }
@@ -2201,6 +2207,22 @@
       notebookNotice="恢复后的资料库已解锁并保存。独立于原备份和其它槽位。";
       closeModal();go("#/notebooks");toast("已恢复加密资料库");
     });
+  }
+
+  // Only pass material already available to the open, validated preview.
+  function inspectBackup() {
+    const modal = state.modal;
+    if (!localWorkspaceEnabled || !notebook || modal?.workspace !== notebook || modal.busy) return;
+    if (modal.kind === "project-import" && modal.parsed) {
+      HermesBackupReview.open({
+        scope: "项目备份",
+        books: [{ name: modal.parsed.project, items: modal.parsed.items }],
+        targets: notebook.projects().map(p => notebook.project(p.id))
+      });
+    } else if (modal.kind === "vault-restore" && modal.preview && Date.now() < modal.previewExpires) {
+      const books = modal.preview.projects().map(p => modal.preview.project(p.id));
+      HermesBackupReview.open({ scope: "整库备份", books });
+    }
   }
 
   function importProject() {
@@ -2233,6 +2255,7 @@
       ${modal.encryptedText && !modal.parsed ? `<label class="field"><span>备份口令</span><input type="password" id="decryptProjectPassword" maxlength="256" autocomplete="off" ${modal.busy ? "disabled" : ""}></label>
       <button class="btn subtle" type="button" data-act="decrypt-file" ${modal.busy ? "disabled" : ""}>解密预览</button>` : ""}
       ${modal.parsed ? `<p class="feedback ok" role="status">备份「${esc(modal.parsed.project)}」 · ${modal.parsed.items.length} 份材料 · 请核对后恢复</p>
+      <button type="button" class="btn subtle" data-act="inspect-backup" aria-haspopup="dialog" ${modal.busy ? "disabled" : ""}>查看备份材料</button>
       <label class="field"><span>新项目名称</span><input id="backupProjectName" maxlength="80" required autocomplete="off" value="${esc(modal.name)}"></label>` : ""}
       ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
       <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy ? "disabled" : ""}>取消</button>
@@ -2498,6 +2521,7 @@
       ${pageHead(setup ? "连接 Hermes" : "设置")}
       ${setup ? `<div class="card intro">${mark(44)}<div><strong>连接你自己的 Hermes</strong><p>填写服务地址和 API 密钥，或用另一台设备上的配对码添加。网页版只读写服务器上的会话和定时任务。</p></div></div>`
         : `<div class="card profile">${mark(48)}<span class="grow"><strong>${esc(connectionName())}</strong><small class="ellipsis">${esc(conn.mode === "default" ? workbenchURL : conn.url)}</small><small>${dot(status.tone)}${status.title}${state.models.length ? ` · ${state.models.length} 个模型名称` : ""}</small></span></div>`}
+      ${setup ? `<button class="btn subtle block" data-act="sample-backup" aria-haspopup="dialog">试用备份核对（合成数据）</button>` : ""}
       ${setup ? `<button class="btn subtle block" data-open-library aria-haspopup="dialog">打开研究写作台（合成数据）</button>` : ""}
       ${setup ? `<button class="btn subtle block" data-open-review aria-haspopup="dialog">打开项目复盘演示（合成数据）</button>` : ""}
       <h3 class="group-title">连接</h3>
@@ -2809,6 +2833,18 @@
     },
     "delete-clip": confirmRemoveItem,
     "delete-document": confirmRemoveItem,
+    "sample-backup": HermesBackupReview.sample,
+    "inspect-backup": inspectBackup,
+    "compare-project": () => {
+      if (!localWorkspaceEnabled || !notebook) return;
+      const projects = notebook.projects();
+      const source = projects.findIndex(p => p.id === state.route.project);
+      if (source < 0 || projects.length < 2) return;
+      HermesBackupReview.open({
+        scope: "本页项目", source, books: projects.map(p => notebook.project(p.id)),
+        compareWith: projects.length === 2 ? 1 - source : ""
+      });
+    },
     "import-project": importProject,
     "vault-choose":chooseVault,
     "vault-select":selectVault,
@@ -3174,6 +3210,7 @@
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+      if (document.getElementById("backupReview")?.open) return;
       if (!overlay.hidden && overlay.innerHTML) { closeScanner(); return; }
       if (state.menu) { state.menu = null; render(); return; }
       if (state.modal && !state.modal.busy && !state.modal.saving) { closeModal(); return; }
@@ -3196,7 +3233,9 @@
     attachImage(conv, file);
   });
 
-  document.addEventListener("compositionstart", () => { composing = true; });
+  document.addEventListener("compositionstart", event => {
+    if (event.target.id !== "inspectQuery") composing = true;
+  });
   document.addEventListener("compositionend", () => {
     composing = false;
     if (renderDeferred) scheduleRender();

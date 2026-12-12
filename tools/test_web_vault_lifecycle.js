@@ -45,8 +45,28 @@ async function testLifecycle(){
  // Modify a ciphertext byte while preserving valid base64 format.
  const bad=JSON.parse(encrypted);bad.ciphertext=(bad.ciphertext[0]==='A'?'B':'A')+bad.ciphertext.slice(1);
  await file(JSON.stringify(bad));await preview(backupPass);await until(()=>ui.contentDocument.querySelector('.modal [role=alert]')?.textContent.includes('无法解密'),'modified backup rejected');
+ check(!ui.contentDocument.querySelector(action('inspect-backup')),'damaged file has no reader');
+ // Capture the preview timer and invoke its actual cleanup callback without a five-minute wait.
+ const frame=ui.contentWindow,timer=frame.setTimeout;
+ let expirePreview;
+ frame.setTimeout=(fn,ms,...args)=>{
+   if(ms===300000) expirePreview=fn;
+   return timer.call(frame,fn,ms,...args);
+ };
  await file(encrypted);await preview(backupPass);
  await until(()=>ui.contentDocument.querySelector('.modal [role=status]')?.textContent.includes('2 个项目'),'preview verified');
+ frame.setTimeout=timer;
+ await click(action('inspect-backup'));
+ const source=await element('#inspectSource');
+ check(source.options.length===2 && (await element('.inspect-body')).textContent===body,'vault review first project');
+ source.value='1';source.dispatchEvent(new frame.Event('change',{bubbles:true}));
+ check((await element('.inspect-body')).textContent==='用于离线搜索','vault review second project');
+ (await element('#inspectQuery')).dispatchEvent(new frame.CompositionEvent('compositionstart',{bubbles:true}));
+ expirePreview();
+ check(!ui.contentDocument.querySelector('#backupReview') && !ui.contentDocument.body.innerText.includes('用于离线搜索'),'expiry clears reader');
+ check(ui.contentDocument.querySelector('.modal [role=alert]')?.textContent.includes('已过期'),'expired preview requires reselect');
+ await file(encrypted);await preview(backupPass);
+ await click(action('inspect-backup'));await click('#inspectClose');
  check(ui.contentDocument.querySelector('#vaultRestoreSlot option[value=A]').disabled,'occupied A disabled');
  const Vault=ui.contentWindow.eval('HermesVault');
  // Simulate a second tab claiming B between preview and confirmation.
@@ -66,9 +86,13 @@ async function testLifecycle(){
  const win=ui.contentWindow,originalNow=win.Date.now;let base=originalNow();
  win.Date.now=()=>base;
  const idle=await element('#vaultIdleMinutes');idle.value='1';idle.dispatchEvent(new win.Event('change',{bubbles:true}));
+ await click('.notebook-page .group-row');await click(action('compare-project'));
+ await element('#backupReview');
  base+=61000;win.dispatchEvent(new win.Event('focus'));
  await until(()=>!!ui.contentDocument.querySelector(action('vault-choose')),'idle lock');
  win.Date.now=originalNow;
+ check(!ui.contentDocument.querySelector('#backupReview'),'idle lock closed project reader');
+ passed.push('multi-project backup reader, preview expiry, independent re-preview and idle-lock cleanup');
  check(!ui.contentDocument.body.innerText.includes(title),'locked UI clear');
  await choose('C',passNew);await until(()=>ui.contentDocument.querySelector('.vault-panel p')?.textContent.includes('槽位 C 已解锁'),'unlock C again');
  ui.contentWindow.location.hash='#/search';await fill('#workspaceQuery','用于离线搜索');

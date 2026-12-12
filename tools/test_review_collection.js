@@ -81,3 +81,41 @@ test("notes require opt-in each time and internal identifiers never enter the ma
   assert.equal(c.markdown({ includeNotes: false }), plain);
   assert.equal(c.markdown(), plain);
 });
+
+test("batch collection preserves source order and skips positions already included", () => {
+  const c = createCollection();
+  const batch = Array.from({length:52}, (_,i)=>entry(String(i)));
+  c.toggle(batch[15]);
+  c.addBatch([...batch,batch[15]]);
+  assert.equal(c.items().length,52);
+  assert.deepEqual(keys(c).slice(0,3),["15","0","1"]);
+  c.addBatch(batch);
+  c.undo();
+  assert.deepEqual(keys(c),["15"]);
+  assert.equal(c.canUndo(),false);
+});
+
+test("duplicate review ignores time and retains different notes, roles and titles", () => {
+  const c = createCollection();
+  const clip={kind:"clip",role:"学生",note:"要确认"};
+  c.addBatch([entry("1",clip),entry("2",{...clip,savedAt:9}),entry("3",{...clip,note:"已核对"}),
+    entry("4",{...clip,role:"老师"}),entry("5",{...clip,title:"第二份"}),entry("6",clip)]);
+  assert.deepEqual([...c.duplicates()],[["2",1],["6",1]]);
+  c.deduplicate();
+  assert.deepEqual(keys(c),["1","3","4","5"]);
+  c.undo();
+  assert.equal(c.items().length,6);
+});
+
+test("one undo restores moves or removal but never survives a cleared window", () => {
+  const c=createCollection();
+  c.addBatch([entry("a"),entry("b")]);
+  c.move("a",1);
+  c.undo();
+  assert.deepEqual(keys(c),["a","b"]);
+  c.remove("a");
+  c.undo();
+  assert.deepEqual(keys(c),["a","b"]);
+  c.remove("a");c.clear();c.undo();
+  assert.deepEqual(keys(c),[]);
+});

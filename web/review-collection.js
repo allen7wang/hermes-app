@@ -6,20 +6,52 @@ const HermesReviewCollection = (() => {
     ? require("./core.js") : window.HermesCore;
 
   function createCollection() {
-    const selected = [];
+    let selected = [], previous = null;
+    const checkpoint = () => { previous = selected.slice(); };
+    function undo() {
+      if (previous) { selected = previous; previous = null; }
+    }
+    function addBatch(entries) {
+      const seen = new Set(selected.map(e => e.key));
+      const added = [];
+      for (const entry of entries) {
+        if (seen.has(entry.key)) continue;
+        seen.add(entry.key);
+        added.push(entry);
+      }
+      if (!added.length) return;
+      checkpoint();
+      selected = selected.concat(added);
+    }
+    function duplicates() {
+      const seen = new Map(), repeated = new Map();
+      for (const [i, {item, key}] of selected.entries()) {
+        const signature = JSON.stringify([item.kind, item.title, item.role, item.content, item.note]);
+        if (seen.has(signature)) repeated.set(key, seen.get(signature));
+        else seen.set(signature, i + 1);
+      }
+      return repeated;
+    }
+    function deduplicate() {
+      const repeated = duplicates();
+      if (!repeated.size) return;
+      checkpoint();
+      selected = selected.filter(entry => !repeated.has(entry.key));
+    }
     const index = key => selected.findIndex(entry => entry.key === key);
     const has = key => index(key) !== -1;
     function remove(key) {
       const i = index(key);
-      if (i !== -1) selected.splice(i, 1);
+      if (i !== -1) { checkpoint(); selected.splice(i, 1); }
     }
     function toggle(entry) {
       if (has(entry.key)) remove(entry.key);
-      else selected.push(entry);
+      else addBatch([entry]);
     }
     function move(key, delta) {
       const i = index(key), next = i + delta;
       if (i < 0 || Math.abs(delta) !== 1 || next < 0 || next >= selected.length) return;
+      checkpoint();
       [selected[i], selected[next]] = [selected[next], selected[i]];
     }
     function markdown({ includeNotes = false } = {}) {
@@ -34,7 +66,8 @@ const HermesReviewCollection = (() => {
       });
       return parts.join("\n\n") + "\n";
     }
-    return { items: () => selected.slice(), has, remove, toggle, move, markdown, clear: () => { selected.length = 0; } };
+    return { items: () => selected.slice(), has, remove, toggle, move, markdown, addBatch,
+      duplicates, deduplicate, undo, canUndo: () => previous !== null, clear: () => { selected = []; previous = null; } };
   }
 
   function mount(reader, { books, targets, scope, onDownload }) {
@@ -66,10 +99,11 @@ const HermesReviewCollection = (() => {
     let scroll = 0;
     panel.innerHTML = `<div class="collection-bar">
       <span id="collectionCount" role="status"></span>
+      <button class="btn subtle" id="collectionDedupe">仅保留首份</button>
       <label><input type="checkbox" id="collectionNotes"> 包含摘录笔记</label>
       <button class="btn primary" id="collectionDownload">下载明文 Markdown</button>
     </div>
-    <p class="footnote">只导出下方预览中的文字。文件未经加密，请妥善保管。选编不会合并项目或改变恢复范围。</p>
+    <p class="footnote">重复项按类型、标题、角色、正文及笔记匹配，忽略时间。只导出下方预览中的文字。文件未经加密，请妥善保管。选编不会合并项目或改变恢复范围。</p>
     <div class="collection-columns">
       <div id="collectionList" aria-label="调整材料顺序"></div>
       <section class="collection-output" aria-label="Markdown 预览">
@@ -79,7 +113,16 @@ const HermesReviewCollection = (() => {
     const list = get("collectionList"), preview = get("collectionPreview");
     const include = get("collectionNotes"), download = get("collectionDownload");
 
+    const undo = get("collectionUndo");
+    let batches = [];
     function refresh() {
+      undo.disabled = !collection.canUndo();
+      for (const [button, batch, prefix] of batches) {
+        const remaining = batch.filter(e => !collection.has(e.key));
+        button.textContent = prefix + " · " + remaining.length;
+        button.disabled = !remaining.length;
+        button.onclick = () => { collection.addBatch(batch); refresh(); };
+      }
       const count = collection.items().length;
       toggle.textContent = panel.hidden ? "查看选编 · " + count : "返回核对";
       toggle.disabled = panel.hidden && count === 0;
@@ -95,6 +138,9 @@ const HermesReviewCollection = (() => {
     }
     function render() {
       const items = collection.items();
+      const repeated = collection.duplicates();
+      get("collectionDedupe").disabled = repeated.size === 0;
+      get("collectionDedupe").textContent = "移出重复副本 · " + repeated.size;
       const notes = items.filter(e => e.item.kind === "clip" && e.item.note).length;
       get("collectionCount").textContent = "已选 " + items.length + " 份材料 · " + notes + " 条可选笔记";
       include.disabled = !notes;
@@ -104,6 +150,7 @@ const HermesReviewCollection = (() => {
         <article class="collection-row" data-entry="${key}">
           <strong>${i + 1}. ${esc(item.title)}</strong>
           <small>${esc(project)} · ${esc(side)}</small>
+          ${repeated.has(key) ? `<small>与第 ${repeated.get(key)} 份内容相同</small>` : ""}
           <div role="group" aria-label="第 ${i + 1} 份材料">
             <button data-move="-1" ${i ? "" : "disabled"}>上移</button>
             <button data-move="1" ${i + 1 === items.length ? "disabled" : ""}>下移</button>
@@ -155,12 +202,26 @@ const HermesReviewCollection = (() => {
       const preferred = active?.querySelector('[data-move="' + btn.dataset.move + '"]:enabled');
       (preferred || active?.querySelector("button:enabled") || toggle).focus();
     };
+    undo.onclick = () => {
+      collection.undo();
+      if (panel.hidden) refresh();
+      else { include.checked = false; render(); }
+    };
+    get("collectionDedupe").onclick = () => { collection.deduplicate(); render(); };
     include.onchange = previewText;
     download.onclick = () => {
       if (reader.open && !panel.hidden && preview.textContent) onDownload(preview.textContent, "信使 - 核对选编");
     };
     refresh();
     return {
+      setFiltered(rows, left, right) {
+        const batch = (project, side) => rows.flatMap(row => row[side].map(item =>
+          entries.get(sources.get(project).get(item))));
+        batches = [[get("collectLeft"), batch(left, "left"), right ? "加入左侧筛选结果" : "加入筛选结果"]];
+        get("collectRight").hidden = !right;
+        if (right) batches.push([get("collectRight"), batch(right, "right"), "加入右侧筛选结果"]);
+        refresh();
+      },
       button(project, item) {
         const key = sources.get(project).get(item);
         const selected = collection.has(key);

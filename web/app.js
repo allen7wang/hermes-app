@@ -1221,11 +1221,11 @@
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
 
-  function downloadProjectBackup(text, title) {
+  function downloadProjectBackup(text, title, encrypted = false) {
     const link = document.createElement("a");
     const blob = new Blob([text], {type: "application/json;charset=utf-8"});
     link.href = URL.createObjectURL(blob);
-    link.download = title.replace(/[\\/:*?"<>|]+/g, " ").trim() + " - 项目备份.json";
+    link.download = encrypted ? "Hermes - 加密项目备份.json" : title.replace(/[\\/:*?"<>|]+/g, " ").trim() + " - 项目备份.json";
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
@@ -2012,7 +2012,7 @@
         : emptyState("book", "还没有项目摘录或手写资料", "新建一篇手写资料，或从会话中摘录消息。") + `<a class="btn subtle block" href="#/sessions">选择会话</a>`;
       body = `<div class="notebook-bar"><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="import-project">导入项目备份</button></div></div>` + body;
     } else {
-      body = `<div class="notebook-bar"><span>${view.items.length} 份材料 · 按保存顺序</span><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button><button class="btn subtle" data-act="backup-project">下载项目备份</button></div></div>
+      body = `<div class="notebook-bar"><span>${view.items.length} 份材料 · 按保存顺序</span><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button><button class="btn subtle" data-act="backup-project">下载项目备份</button><button class="btn subtle" data-act="encrypt-project">加密备份</button></div></div>
         <div class="stack">${view.items.map(item => item.kind === "document" ? documentCard(item) : notebookCard(item)).join("")}</div>`;
     }
     return `<div class="page notebook-page">${header}${notebook ? `<p class="footnote">${esc(notebookNotice)}</p>` : ""}${body}</div>`;
@@ -2020,18 +2020,20 @@
 
   function importProject() {
     if (!notebook || !localWorkspaceEnabled) return;
-    openModal({kind: "project-import", localOnly: true, workspace: notebook, parsed: null, text: "", name: ""});
+    openModal({kind: "project-import", localOnly: true, workspace: notebook, parsed: null, encryptedText: "", text: "", name: ""});
   }
 
   async function readProjectFile(file) {
     const modal = state.modal;
     if (!modal || modal.kind !== "project-import" || modal.workspace !== notebook || !localWorkspaceEnabled) return;
     modal.parsed = null;
+    modal.encryptedText = "";
     modal.text = "";
     await runModal(async () => {
-      if (file.size > HermesNotebooks.MAX_BACKUP_BYTES) throw new Error("项目备份最大 2 MiB。");
+      if (file.size > HermesProjectCrypto.MAX_BYTES) throw new Error("项目备份最大 3 MiB（明文最大 2 MiB）。");
       const text = await file.text();
       if (state.modal !== modal || modal.workspace !== notebook || !localWorkspaceEnabled) return;
+      if (HermesProjectCrypto.envelope(text)) { modal.encryptedText = text; return; }
       const parsed = HermesNotebooks.parseBackup(text);
       modal.parsed = parsed;
       modal.text = text;
@@ -2042,12 +2044,52 @@
   function projectImportView(modal) {
     return `<form data-form="project-import"><h2>导入项目备份</h2>
       <p class="footnote">只在本页本次连接恢复为独立的新项目。请确认文件归属；不会续接远程会话、同步服务器或覆盖原资料。</p>
-      <label class="field"><span>选择项目 JSON 文件（最大 2 MiB）</span><input type="file" accept=".json,application/json" data-file="project-backup" ${modal.busy ? "disabled" : ""}></label>
+      <label class="field"><span>选择明文（2 MiB）或加密（3 MiB）项目 JSON</span><input type="file" accept=".json,application/json" data-file="project-backup" ${modal.busy ? "disabled" : ""}></label>
+      ${modal.encryptedText && !modal.parsed ? `<label class="field"><span>备份口令</span><input type="password" id="decryptProjectPassword" maxlength="256" autocomplete="off" ${modal.busy ? "disabled" : ""}></label>
+      <button class="btn subtle" type="button" data-act="decrypt-file" ${modal.busy ? "disabled" : ""}>解密预览</button>` : ""}
       ${modal.parsed ? `<p class="feedback ok" role="status">备份「${esc(modal.parsed.project)}」 · ${modal.parsed.items.length} 份材料 · 请核对后恢复</p>
       <label class="field"><span>新项目名称</span><input id="backupProjectName" maxlength="80" required autocomplete="off" value="${esc(modal.name)}"></label>` : ""}
       ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
       <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy ? "disabled" : ""}>取消</button>
       <button type="submit" class="btn primary" ${(!modal.parsed || modal.busy) ? "disabled" : ""}>恢复为新项目</button></div></form>`;
+  }
+
+  function decryptProjectFile() {
+    const modal = state.modal;
+    if (!modal || modal.kind !== "project-import" || modal.workspace !== notebook || !localWorkspaceEnabled || !modal.encryptedText) return;
+    const passphrase = document.getElementById("decryptProjectPassword")?.value || "";
+    return runModal(async () => {
+      const text = await HermesProjectCrypto.decrypt(modal.encryptedText, passphrase);
+      if (state.modal !== modal || modal.workspace !== notebook || !localWorkspaceEnabled) return;
+      const parsed = HermesNotebooks.parseBackup(text);
+      modal.parsed = parsed;
+      modal.text = text;
+      modal.name = parsed.project;
+    });
+  }
+
+  function encryptProjectView(modal) {
+    return `<form data-form="project-encrypt"><h2>下载加密项目备份</h2>
+      <p class="footnote">仅在本机用独立口令加密原文；不会上传，不保存口令，丢失口令无法恢复。至少 12 个字符，建议长随机口令。文件名不含项目名称。</p>
+      <label class="field"><span>备份口令</span><input required type="password" id="encryptProjectPassword" minlength="12" maxlength="256" autocomplete="new-password" ${modal.busy ? "disabled" : ""}></label>
+      <label class="field"><span>再次输入口令</span><input required type="password" id="confirmProjectPassword" minlength="12" maxlength="256" autocomplete="new-password" ${modal.busy ? "disabled" : ""}></label>
+      ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
+      <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy ? "disabled" : ""}>取消</button><button type="submit" class="btn primary" ${modal.busy ? "disabled" : ""}>加密并下载</button></div></form>`;
+  }
+
+  function saveEncryptedProject(modal) {
+    const passphrase = document.getElementById("encryptProjectPassword")?.value || "";
+    const confirm = document.getElementById("confirmProjectPassword")?.value || "";
+    return runModal(async () => {
+      if (passphrase !== confirm) throw Error("两次口令不一致。");
+      if (modal.workspace !== notebook || !localWorkspaceEnabled) throw Error(changedNotice);
+      const current = modal.workspace.project(modal.projectId);
+      if (!current?.items.length) throw Error("项目已变化，请返回重新选择。");
+      const text = await HermesProjectCrypto.encrypt(HermesNotebooks.backup(current.name, current.items), passphrase);
+      if (state.modal !== modal || modal.workspace !== notebook || !localWorkspaceEnabled) return;
+      downloadProjectBackup(text, "", true);
+      closeModal();
+    });
   }
 
   function saveProjectImport(modal) {
@@ -2350,6 +2392,9 @@
           <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close">取消</button>
           <button type="submit" class="btn primary">保存草稿</button></div></form>`;
         break;
+      case "project-encrypt":
+        body = encryptProjectView(modal);
+        break;
       case "project-import":
         body = projectImportView(modal);
         break;
@@ -2566,6 +2611,12 @@
     "delete-clip": confirmRemoveItem,
     "delete-document": confirmRemoveItem,
     "import-project": importProject,
+    "decrypt-file": decryptProjectFile,
+    "encrypt-project": () => {
+      if (!localWorkspaceEnabled || !notebook?.project(state.route.project)?.items.length) return;
+      if (!HermesProjectCrypto.available()) { showAlert("无法加密备份", "请通过 HTTPS 或 localhost 安全来源打开。"); return; }
+      openModal({kind: "project-encrypt", localOnly: true, workspace: notebook, projectId: state.route.project});
+    },
     "backup-project": () => {
       const workspace = notebook;
       const projectId = state.route.project;
@@ -2791,6 +2842,7 @@
     event.preventDefault();
     switch (form.dataset.form) {
       case "draft-editor": if (state.modal?.kind === "draft-editor") runModal(() => state.modal.onConfirm()); break;
+      case "project-encrypt": if (state.modal?.kind === "project-encrypt") saveEncryptedProject(state.modal); break;
       case "project-import": if (state.modal?.kind === "project-import") runModal(() => saveProjectImport(state.modal)); break;
       case "document-editor": runModal(() => saveDocument(state.modal)); break;
       case "clip-editor": runModal(() => saveClip(state.modal)); break;

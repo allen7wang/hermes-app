@@ -92,7 +92,7 @@ const HermesBackupReview = (() => {
     reader.remove();
   }
 
-  function open({ books, targets = books, source = 0, scope, compareWith = "" }) {
+  function open({ books, targets = books, source = 0, scope, onDownload, compareWith = "" }) {
     if (!books.length) return;
     close();
     const { esc } = window.HermesCore;
@@ -104,7 +104,10 @@ const HermesBackupReview = (() => {
       `<option value="${i}">${esc(p.name)} · ${p.items.length} 份</option>`).join("");
     reader.innerHTML = `<header class="review-heading">
       <div><small>${esc(scope)} · 本地只读</small><h2 id="inspectHeading">材料核对</h2></div>
-      <button class="btn subtle" id="inspectClose">关闭核对</button>
+      <div class="inspect-actions">
+        <button class="btn primary" id="inspectCollection" aria-controls="collectionPanel">查看选编 · 0</button>
+        <button class="btn subtle" id="inspectClose">关闭核对</button>
+      </div>
     </header>
     <div class="inspect-tools">
       <div class="inspect-pair">
@@ -125,12 +128,14 @@ const HermesBackupReview = (() => {
       <div id="inspectList" aria-label="材料目录"></div>
       <section id="inspectDetail" aria-label="材料全文" tabindex="-1"></section>
     </div>
-    <footer>核对标记仅在本次窗口中有效。关闭后清空。</footer>`;
+    <section id="collectionPanel" aria-label="核对选编" hidden></section>
+    <footer id="inspectNotice">核对标记和选编仅在本次窗口中有效。关闭后清空。</footer>`;
     const el = id => reader.querySelector("#" + id);
     const from = el("inspectSource"), to = el("inspectTarget");
     const query = el("inspectQuery"), status = el("inspectStatus");
     const kind = el("inspectKind"), progress = el("inspectProgress");
     const list = el("inspectList"), detail = el("inspectDetail");
+    const collection = HermesReviewCollection.mount(reader, { books, targets, scope, onDownload });
     const marks = new Map();
     const pageSize = 25;
     let rows, visible, current, page;
@@ -211,7 +216,7 @@ const HermesBackupReview = (() => {
     // HTML parsing otherwise silently changes CRLF to LF.
     const literal = text => esc(text).replaceAll("\r", "&#13;");
 
-    function material(item, peer) {
+    function material(item, peer, project) {
       function value(key) {
         const text = item[key] || "";
         if (!peer || text === peer[key]) return literal(text);
@@ -221,6 +226,7 @@ const HermesBackupReview = (() => {
       return `<article class="inspect-material">
         <h4>${value("title")}</h4>
         <small>${item.kind === "clip" ? "摘录 · " + esc(item.role) : "手写资料"} · 保存于 ${new Date(item.savedAt).toISOString().replace("T", " ").replace("Z", " UTC")}</small>
+        <div>${collection.button(project, item)}</div>
         <div class="inspect-body">${value("content")}</div>
         ${item.kind === "clip" ? `<div class="clip-note"><strong>笔记</strong><div class="inspect-note">${value("note") || "无笔记"}</div></div>` : ""}
       </article>`;
@@ -241,8 +247,8 @@ const HermesBackupReview = (() => {
         summary += " · " + keys.map(key => fields[key]).join("、") + "不同";
       }
       if (result === "ambiguous") summary += ` · 左侧 ${left.length} 份，右侧 ${right.length} 份，无法确定对应关系`;
-      const column = (name, items, peer) => `<div class="inspect-side"><h3>${esc(name)}</h3>
-        ${items.map(item => material(item, changed ? peer[0] : null)).join("") || "<p>此侧未找到对应材料。</p>"}</div>`;
+      const column = (project, prefix, items, peer) => `<div class="inspect-side"><h3>${prefix}${esc(project.name)}</h3>
+        ${items.map(item => material(item, changed ? peer[0] : null, project)).join("") || "<p>此侧未找到对应材料。</p>"}</div>`;
       detail.innerHTML = `<div class="inspect-controls">
         <button class="chip small" data-mark="done" aria-pressed="${mark(current) === "done"}">已核对</button>
         <button class="chip small" data-mark="flag" aria-pressed="${mark(current) === "flag"}">待复查</button>
@@ -253,8 +259,8 @@ const HermesBackupReview = (() => {
       <p class="inspect-summary">${summary}</p>
       ${result ? '<p class="footnote">按类型、来源、文字和保存时间对照。保存时间不能确定修订先后。</p>' : ""}
       <div class="inspect-columns">
-        ${column((result ? "左 · " : "") + books[from.value].name, left, right)}
-        ${result ? column("右 · " + targets[to.value].name, right, left) : ""}
+        ${column(books[from.value], result ? "左 · " : "", left, right)}
+        ${result ? column(targets[to.value], "右 · ", right, left) : ""}
       </div>`;
       detail.scrollTop = 0;
     }
@@ -276,7 +282,7 @@ const HermesBackupReview = (() => {
     query.oninput = kind.onchange = status.onchange = progress.onchange = () => filter();
     el("inspectReset").onclick = resetFilters;
     el("inspectClose").onclick = close;
-    reader.oncancel = event => { event.preventDefault(); close(); };
+    reader.oncancel = event => { event.preventDefault(); if (!collection.cancel()) close(); };
     list.onclick = event => {
       const btn = event.target.closest("button");
       if (!btn) return;
@@ -312,11 +318,11 @@ const HermesBackupReview = (() => {
     reader.showModal();
   }
 
-  function sample() {
+  function sample(onDownload) {
     const memo = { kind: "document", title: "走访计划", content: "周五上午\n东区阅览室\n记录标识位置", savedAt: 1796083200000 };
     const clip = { kind: "clip", title: "入口试读", role: "访谈", content: "读者先看到了 <静音区> 图标。", note: "需要复核", savedAt: 1796083260000 };
     const map = { ...memo, title: "纸图图例", content: "虚线代表待核对路线。", savedAt: 1796083320000 };
-    open({ scope: "固定合成样本", compareWith: 1, books: [
+    open({ scope: "固定合成样本", onDownload, compareWith: 1, books: [
       { name: "走访手记 · 备份", items: [memo, clip, map, { ...memo, title: "座位记录", content: "靠窗有四个座位。", savedAt: 1796083500000 }] },
       { name: "走访手记 · 本页", items: [{ ...memo, content: "周五下午\n东区阅览室\n记录标识位置" },
         { ...clip, note: "已核对纸面标记" }, map, { ...memo, title: "回访问题", content: "纸图是否容易折叠？", savedAt: 1796083600000 }] }

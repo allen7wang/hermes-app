@@ -1540,7 +1540,7 @@
       <section class="section">
         ${sectionTitle("常用")}
         <div class="tiles">
-          <button class="card shortcut" data-act="sample-backup" aria-haspopup="dialog">${tile("book", "info")}<strong>备份核对演示</strong><small>合成样本 · 查看材料差异</small></button>
+          <button class="card shortcut" data-act="sample-backup" aria-haspopup="dialog">${tile("book", "info")}<strong>备份核对演示</strong><small>合成样本 · 对照和选编材料</small></button>
           <button class="card shortcut" data-open-library aria-haspopup="dialog">${tile("book", "accent")}<strong>研究写作台</strong><small>收藏、汇编与模板的合成样本</small></button>
           <button class="card shortcut" data-open-review aria-haspopup="dialog">${tile("book", "info")}<strong>项目复盘演示</strong><small>本地合成样本</small></button>
           <a class="card shortcut" href="#/search">${tile("search", "accent")}<strong>本页检索</strong><small>${localWorkspaceEnabled ? "查找项目材料和草稿" : "账号身份未验证"}</small></a>
@@ -2215,13 +2215,16 @@
     if (!localWorkspaceEnabled || !notebook || modal?.workspace !== notebook || modal.busy) return;
     if (modal.kind === "project-import" && modal.parsed) {
       HermesBackupReview.open({
-        scope: "项目备份",
+        scope: "项目备份", onDownload: downloadMarkdown,
         books: [{ name: modal.parsed.project, items: modal.parsed.items }],
         targets: notebook.projects().map(p => notebook.project(p.id))
       });
     } else if (modal.kind === "vault-restore" && modal.preview && Date.now() < modal.previewExpires) {
       const books = modal.preview.projects().map(p => modal.preview.project(p.id));
-      HermesBackupReview.open({ scope: "整库备份", books });
+      HermesBackupReview.open({ scope: "整库备份", books, onDownload(text, title) {
+        if (state.modal === modal && modal.preview && Date.now() < modal.previewExpires) downloadMarkdown(text, title);
+        else HermesBackupReview.close();
+      } });
     }
   }
 
@@ -2833,7 +2836,7 @@
     },
     "delete-clip": confirmRemoveItem,
     "delete-document": confirmRemoveItem,
-    "sample-backup": HermesBackupReview.sample,
+    "sample-backup": () => HermesBackupReview.sample(downloadMarkdown),
     "inspect-backup": inspectBackup,
     "compare-project": () => {
       if (!localWorkspaceEnabled || !notebook) return;
@@ -2841,7 +2844,7 @@
       const source = projects.findIndex(p => p.id === state.route.project);
       if (source < 0 || projects.length < 2) return;
       HermesBackupReview.open({
-        scope: "本页项目", source, books: projects.map(p => notebook.project(p.id)),
+        scope: "本页项目", onDownload: downloadMarkdown, source, books: projects.map(p => notebook.project(p.id)),
         compareWith: projects.length === 2 ? 1 - source : ""
       });
     },

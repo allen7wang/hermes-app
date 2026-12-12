@@ -1,4 +1,4 @@
-# Hermes Web 5.8.0
+# Hermes Web 5.9.0
 
 信使 Hermes 的网页客户端，对齐 iOS 5.0 中所有与 Hermes 服务器相关的功能。界面中的版本号来自 `core.js` 的 `VERSION`。
 
@@ -25,6 +25,15 @@
 每页显示 25 项，可按标题、全文、角色或笔记查找，再按类型、对照结果和进度缩小范围。两边保存时间相同、类型和角色相同、标题或正文有一项相同且能唯一配对时，文字变化标为「疑似修订」。同名但难以配对的材料成组展示，需查看两侧原文。项目备份没有稳定消息编号，保存时间也不能指明哪份更新。高亮覆盖共同开头和结尾之间的区域，多处变化时可能包括中间未变的文字。
 
 点「已核对」或「待复查」可做标记，再点一次撤销。「下一项未核对」只在当前筛选范围内跳转。总计按本次对照的组数计算。标记按项目和对照方向分开，关闭窗口即清空。核对不写入文件或资料库，筛选也不会缩小恢复范围。关闭核对后仍须在原界面单独确认，单项目恢复为独立副本，整库只恢复到空槽位。默认工作台中继的本机材料入口仍锁定。
+
+### 把核对过的资料编成文稿
+
+1. 在原文上点「加入选编」。两侧都能单独选择。遇到同名资料时，逐份选取想保留的版本。再次点「已入选 · 移出」可取消。核对进度与是否入选相互独立。
+2. 切换筛选、项目或对照方向可以继续选材。点「查看选编」查看全部入选材料和它们的项目名、来源及原始序号。相同正文来自不同位置时可以分别保留，同一位置换到另一侧仍只选中一次。
+3. 点「上移」「下移」「移出」整理顺序。右侧或下方显示实际 Markdown 文稿。默认不附笔记，需要时勾选「包含摘录笔记」。点「返回核对」可继续阅读，重新打开选编时需要再次勾选才会附上笔记。
+4. 检查预览后，点「下载明文 Markdown」保存 `信使 - 核对选编.md`。下载只含选定的原文和预览中的出处，不保留内部消息标识。该文件用于阅读，不能用于恢复。
+
+**明文提示**　即使材料来自加密备份，下载的 Markdown 也未经加密。标题、正文和笔记可能包含个人信息。关闭核对、资料库锁定、整库解密预览过期或连接身份发生变化时，页内选编清空，已经下载的文件仍保留在设备上。
 
 ## 研究写作台
 
@@ -132,7 +141,7 @@
 
 ## 运行包文件
 
-网页运行文件为 `index.html`、`styles.css`、`core.js`、`research-library.js`、`notebooks.js`、`backup-review.js`、`project-crypto.js`、`project-vault.js`、`review.js`、`app.js`，需位于同一目录。从私有工作台打开时，服务必须是 HTTPS，并允许对应工作台来源（CORS）；局域网 HTTP 仍用本机代理。
+网页运行文件为 `index.html`、`styles.css`、`core.js`、`research-library.js`、`notebooks.js`、`review-collection.js`、`backup-review.js`、`project-crypto.js`、`project-vault.js`、`review.js`、`app.js`，需位于同一目录。从私有工作台打开时，服务必须是 HTTPS，并允许对应工作台来源（CORS）；局域网 HTTP 仍用本机代理。
 
 ## 本机运行
 
@@ -151,7 +160,8 @@ python3 web/protocol_test.py
 手写资料、本页检索、选取导出、草稿和摘录本的浏览器验收使用本机 Chrome / Chromium、临时浏览器配置和回环模拟网关，各自覆盖同一地址下的合成账号切换。导出验收另以独立临时配置核对原有整段下载。
 
 ```sh
-node --test --test-concurrency=1 tools/test_backup_review.js tools/test_project_backup_limits.js tools/test_project_crypto.js tools/test_vault_backup_format.js
+node --test --test-concurrency=1 tools/test_review_collection.js tools/test_backup_review.js tools/test_project_backup_limits.js tools/test_project_crypto.js tools/test_vault_backup_format.js
+PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_review_collection.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_backup_review.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_project_backup.py
 PYTHONDONTWRITEBYTECODE=1 python3 tools/test_web_project_crypto.py

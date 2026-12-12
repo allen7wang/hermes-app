@@ -62,6 +62,8 @@ async function testLifecycle(){
  source.value='1';source.dispatchEvent(new frame.Event('change',{bubbles:true}));
  check((await element('.inspect-body')).textContent==='用于离线搜索','vault review second project');
  (await element('#inspectQuery')).dispatchEvent(new frame.CompositionEvent('compositionstart',{bubbles:true}));
+ await click('[data-collect]');await click('#inspectCollection');
+ check((await element('#collectionPreview')).textContent.includes('用于离线搜索'),'whole backup selection');
  expirePreview();
  check(!ui.contentDocument.querySelector('#backupReview') && !ui.contentDocument.body.innerText.includes('用于离线搜索'),'expiry clears reader');
  check(ui.contentDocument.querySelector('.modal [role=alert]')?.textContent.includes('已过期'),'expired preview requires reselect');
@@ -88,6 +90,7 @@ async function testLifecycle(){
  const idle=await element('#vaultIdleMinutes');idle.value='1';idle.dispatchEvent(new win.Event('change',{bubbles:true}));
  await click('.notebook-page .group-row');await click(action('compare-project'));
  await element('#backupReview');
+ await click('[data-collect]');await click('#inspectCollection');await element('#collectionPreview');
  base+=61000;win.dispatchEvent(new win.Event('focus'));
  await until(()=>!!ui.contentDocument.querySelector(action('vault-choose')),'idle lock');
  win.Date.now=originalNow;

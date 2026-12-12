@@ -155,6 +155,12 @@ def main(suite="notebooks"):
                     elif suite == "vault_lifecycle":
                         assert len(files) == 1 and files[0].name == "Hermes - 加密资料库备份.json", files
                         assert files[0].read_bytes() == result["encrypted"].encode("utf-8")
+                    elif suite == "review_collection":
+                        assert len(files) == 1 and files[0].name == "信使 - 核对选编.md", files
+                        assert list(downloads.iterdir()) == files
+                        assert files[0].read_bytes() == result["preview"].encode("utf-8")
+                        for excluded in ("mock-key", mock.base, "仅供核对", "不该导出的第一份"):
+                            assert excluded not in result["preview"]
                     elif suite == "exports":
                         assert len(files) == 1 and files[0].name == "项目发布复盘 - 所选消息.md", files
                         assert files[0].read_bytes() == result["preview"].encode("utf-8"), "download differs from reviewed text"
@@ -181,6 +187,8 @@ def main(suite="notebooks"):
                         print("PASS actual downloaded JSON matches preview and no gateway writes")
                     elif suite == "vault_lifecycle":
                         print("PASS actual portable encrypted JSON matches backup and no gateway writes")
+                    elif suite == "review_collection":
+                        print("PASS one explicit local Markdown download equals preview byte for byte, no gateway writes")
                     elif suite == "exports":
                         print("PASS selected UTF-8 download matches preview byte for byte")
                     elif suite == "transcript":

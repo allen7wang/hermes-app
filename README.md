@@ -6,7 +6,7 @@
 
 [下载安装包](https://github.com/allen7wang/hermes-app/releases/tag/v5.0.0) · [用户指南](docs/USER-GUIDE.md) · [更新记录](CHANGELOG.md) · [v5.0.0 验证记录](docs/VALIDATION-v5.0.0.md) · [历史发布记录](docs/RELEASE-v4.0.1.md)
 
-Ubuntu 等桌面环境可使用 Hermes Web 5.8.0。首次打开网页点「试用备份核对（合成数据）」，即可对照两份项目的正文和笔记。已有项目可从「本机摘录本」比较材料，或在确认恢复前检查备份全文。研究写作台和项目复盘演示仍从工作台打开。[Web 使用指南](web/README.md) · [5.8 验收记录](docs/VALIDATION-web-v5.8.0.md)
+Hermes Web 5.9.0 支持在核对材料时把两侧原文编成一份 Markdown 文稿。首次打开网页点「试用备份核对（合成数据）」即可试用。用「本机摘录本」核对已有资料时，选编和导出不会改写原项目。[Web 使用指南](web/README.md) · [5.9 验收记录](docs/VALIDATION-web-v5.9.0.md)
 
 产品定位、竞品与商业化判断见[产品与商业化分析](product-strategy/README.md)。
 

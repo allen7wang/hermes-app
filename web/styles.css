@@ -642,6 +642,7 @@ button.group-row:not(:disabled):hover, a.group-row:hover { background: color-mix
 .form input:focus, .field input:focus, .field textarea:focus { border-color: var(--accent); }
 .feedback { display: flex; align-items: flex-start; gap: 7px; margin: 12px 0 0; font-size: 13.5px; }
 .feedback span { overflow-wrap: anywhere; white-space: pre-wrap; }
+#restoreFeedback .footnote { overflow-wrap: anywhere; }
 .feedback.ok { color: var(--success); }
 .feedback.bad { color: var(--danger); }
 .model-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }

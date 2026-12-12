@@ -981,6 +981,7 @@
   function saveForm() {
     const form = state.form;
     if (!form || form.busy) return;
+    if(vaultDirty()){form.feedback="资料库有未保存修改，请先返回摘录本保存并锁定。";form.ok=false;render();return;}
     if (anySending()) { form.feedback = "回复进行中，停止或完成后即可修改连接。"; form.ok = false; render(); return; }
     let conn;
     try { conn = formConnection(); } catch (error) { form.feedback = error.message; form.ok = false; render(); return; }
@@ -994,6 +995,7 @@
 
   function useConnection(mode) {
     if (mode === state.conn.mode) return;
+    if(vaultDirty()){showAlert("暂时不能切换","请先保存加密资料库。");return;}
     if (anySending()) { showAlert("暂时无法切换", "回复进行中，停止或完成后即可切换连接。"); return; }
     if (mode === "custom" && !(state.conn.url && state.conn.key)) { editConnection(); return; }
     state.conn = Object.assign({}, state.conn, { mode });
@@ -1004,6 +1006,7 @@
   }
 
   function removeCustomDialog() {
+    if(vaultDirty()){showAlert("暂时不能移除","请先保存加密资料库。");return;}
     if (anySending()) { showAlert("暂时无法移除", "回复进行中，停止或完成后即可修改连接。"); return; }
     openModal({
       kind: "confirm", title: `移除“${state.conn.name || Core.hostOf(state.conn.url) || "自定义连接"}”？`,
@@ -1039,6 +1042,7 @@
   function savePairing() {
     const modal = state.modal;
     if (!modal || modal.kind !== "pairConfirm") return;
+    if(vaultDirty()){modal.error="请先保存加密资料库。";render();return;}
     if (anySending()) { modal.error = "回复进行中，停止或完成后即可修改连接。"; render(); return; }
     const error = pairingAddressError(modal.payload.url);
     if (error) { modal.error = error; render(); return; }
@@ -1945,12 +1949,14 @@
   const relayNotice = "工作台中继未提供可验证的账号标识，无法判断何时换号。摘录和手写资料已锁定。";
   const changedNotice = "连接环境已变化，本页项目材料已清除。请刷新后重新开始。";
   let notebook = null;
+  let vaultAccess = null; // Unlocked key and snapshot; never persisted.
   let notebookNotice = relayNotice;
 
   let localWorkspaceEnabled = false;
   let draftQuery = "";
 
   function resetLocalWorkspace() {
+    vaultAccess = null;
     if (state.modal?.localOnly) state.modal = null;
     state.drafts.clear();
     state.drafts = new Map();
@@ -1962,6 +1968,7 @@
   }
 
   function lockLocalWorkspace(cleanURL = true) {
+    vaultAccess = null;
     localWorkspaceEnabled = false;
     state.drafts.clear();
     state.drafts = new Map();
@@ -2015,7 +2022,75 @@
       body = `<div class="notebook-bar"><span>${view.items.length} 份材料 · 按保存顺序</span><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button><button class="btn subtle" data-act="backup-project">下载项目备份</button><button class="btn subtle" data-act="encrypt-project">加密备份</button></div></div>
         <div class="stack">${view.items.map(item => item.kind === "document" ? documentCard(item) : notebookCard(item)).join("")}</div>`;
     }
-    return `<div class="page notebook-page">${header}${notebook ? `<p class="footnote">${esc(notebookNotice)}</p>` : ""}${body}</div>`;
+    const vaultPanel=notebook ? `<section class="card vault-panel"><h2>本机加密资料库</h2>
+      ${vaultAccess ? `<p>槽位 ${esc(vaultAccess.slot)} 已解锁 · 版本 ${vaultAccess.revision} · ${vaultDirty()?"有未保存修改":"已保存"}</p><button class="btn primary" data-act="vault-save" ${vaultDirty()?"":"disabled"}>保存到加密资料库</button> <button class="btn subtle" data-act="vault-lock">锁定资料库</button>`:
+          `<p>选用独立口令保存本机多个项目。不会验证或关联远程账号，默认仍为临时摘录本。</p><button class="btn subtle" data-act="vault-choose">打开本机资料库</button>`}
+      </section>` : "";
+    return `<div class="page notebook-page">${header}${notebook ? `<p class="footnote">${esc(notebookNotice)}</p>` : ""}${vaultPanel}${body}</div>`;
+  }
+
+  function vaultDirty() { return HermesVault.dirty(vaultAccess,notebook); }
+  async function chooseVault() {
+    if(!localWorkspaceEnabled||!notebook||vaultAccess)return;
+    if(!HermesVault.available()){showAlert("资料库不可用","需要 HTTPS 或 localhost 与 IndexedDB。");return;}
+    openModal({kind:"vault-choose",localOnly:true,workspace:notebook,slots:[]});
+    const modal=state.modal;
+    await runModal(async()=>{
+      const slots=await HermesVault.summary();
+      if(state.modal===modal&&notebook===modal.workspace&&localWorkspaceEnabled)modal.slots=slots;
+    });
+  }
+  function selectVault(el) {
+    const modal=state.modal;
+    if(modal?.kind!=="vault-choose"||modal.workspace!==notebook||!localWorkspaceEnabled)return;
+    const choice=modal.slots.find(s=>s.slot===el.dataset.slot);
+    if(!choice)return;
+    if(choice.exists&&notebook.projects().length){showAlert("请先保留临时资料","当前临时摘录本不为空；请导出所需项目后刷新页面，再打开已有加密资料库。不会自动丢弃或合并。");return;}
+    openModal({kind:"vault-access",localOnly:true,workspace:notebook,slot:choice.slot,exists:choice.exists});
+  }
+  function vaultAccessView(modal) {
+    return `<form data-form="vault-access"><h2>${modal.exists?"解锁":"创建"}资料库 ${esc(modal.slot)}</h2>
+      <p class="footnote">资料库属于当前浏览器本机，与你的服务器或账号无关。仅凭独立口令解锁；遗失口令无法恢复。${modal.exists?"解锁后将打开该资料库的项目。":"当前临时项目将写为加密资料库的初始版本。"}</p>
+      <label class="field"><span>独立资料库口令（12–256 字符）</span><input required id="vaultPassword" type="password" minlength="12" maxlength="256" autocomplete="off" ${modal.busy?"disabled":""}></label>
+      ${modal.exists?"":`<label class="field"><span>再次输入口令</span><input required type="password" id="vaultPasswordAgain" minlength="12" maxlength="256" autocomplete="off" ${modal.busy?"disabled":""}></label>`}
+      ${modal.error?`<p class="feedback bad" role="alert">${esc(modal.error)}</p>`:""}<div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy?"disabled":""}>取消</button><button type="submit" class="btn primary" ${modal.busy?"disabled":""}>${modal.exists?"解锁资料库":"创建加密资料库"}</button></div></form>`;
+  }
+  function openVault(modal) {
+    const password=document.getElementById("vaultPassword")?.value||"", again=document.getElementById("vaultPasswordAgain")?.value||"";
+    return runModal(async()=>{
+      if(modal.workspace!==notebook||!localWorkspaceEnabled||vaultAccess)throw Error(changedNotice);
+      if(!modal.exists&&password!==again)throw Error("两次口令不一致。");
+      if(modal.exists&&notebook.projects().length)throw Error("临时资料尚未移出；请先保留它们。");
+      let access, restored;
+      if(modal.exists){const result=await HermesVault.unlock(modal.slot,password);access=result.access;restored=result.notebook;}
+      else access=await HermesVault.create(modal.slot,password,modal.workspace);
+      if(state.modal!==modal||notebook!==modal.workspace||!localWorkspaceEnabled)return;
+      if(restored)notebook=restored;
+      vaultAccess=access;
+      notebookNotice="本机加密资料库已解锁。修改后点「保存到加密资料库」提交新版本；未保存修改不会跨刷新保留。连接变化或刷新会锁定，不保存密码或连接设置。";
+      closeModal();go("#/notebooks");
+    });
+  }
+  function saveVaultDialog() {
+    if(!localWorkspaceEnabled||!vaultAccess||!vaultDirty())return;
+    const access=vaultAccess,workspace=notebook;
+    openModal({kind:"confirm",localOnly:true,title:"保存资料库新版本？",message:"只在本机写入加密资料。其它标签页有更新时不会覆盖，需重新核对。",confirmLabel:"保存加密版本",
+      async onConfirm(){
+        if(vaultAccess!==access||workspace!==notebook||!localWorkspaceEnabled)throw Error(changedNotice);
+        const next=await HermesVault.save(access,workspace);
+        if(vaultAccess!==access||workspace!==notebook||!localWorkspaceEnabled)return;
+        vaultAccess=next;closeModal();toast("加密资料库已保存");
+      }});
+  }
+  function lockVault(allowDiscard=false) {
+    if(!vaultAccess)return;
+    if(vaultDirty()&&!allowDiscard){
+      const access=vaultAccess;
+      openModal({kind:"confirm",localOnly:true,title:"存在未保存修改",message:"建议先取消、保存加密版本或导出修改后的项目。若确认继续，将明确放弃仅本页未保存的修改；已有加密版本不变。",danger:true,confirmLabel:"放弃未保存修改并锁定",onConfirm(){if(vaultAccess!==access)throw Error(changedNotice);closeModal();lockVault(true);}});return;
+    }
+    vaultAccess=null;notebook=HermesNotebooks.createTemporary();notebookNotice=temporaryNotice;
+    // Replace the now-private project route synchronously; a pending hashchange must not close a newly opened unlock dialog.
+    history.replaceState(null,"","#/notebooks");onRoute();toast("资料库已锁定，已清除页内明文。");
   }
 
   function importProject() {
@@ -2138,7 +2213,7 @@
   function clipForm(modal) {
     const disabled = modal.busy ? "disabled" : "";
     return `<form data-form="clip-editor"><h2>${modal.existing ? "编辑项目摘录" : "摘录到项目"}</h2>
-      <p class="footnote">${esc(temporaryNotice)}</p>
+      <p class="footnote">${esc(vaultAccess?notebookNotice:temporaryNotice)}</p>
       <details class="clip-preview"><summary>${esc(modal.source.title)} · ${esc(modal.source.role)} · 查看原文</summary><div class="clip-text">${esc(modal.source.content)}</div></details>
       ${projectField(modal)}
       <label class="field"><span>我的笔记（可选）</span><textarea id="clipNote" rows="3" maxlength="2000" ${disabled}>${esc(modal.note)}</textarea></label>
@@ -2392,6 +2467,12 @@
           <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close">取消</button>
           <button type="submit" class="btn primary">保存草稿</button></div></form>`;
         break;
+      case "vault-choose":
+        body=`<h2>选择本机加密资料库</h2><p class="footnote">三个槽位相互独立，名称不包含项目内容。只有显式解锁才读取材料。</p>${modal.error?`<p role="alert" class="feedback bad">${esc(modal.error)}</p>`:""}<div class="stack">${modal.slots.map(s=>`<button class="btn subtle block" data-act="vault-select" data-slot="${esc(s.slot)}">${s.exists?"解锁":"创建"}资料库 ${esc(s.slot)}</button>`).join("")}</div><button class="btn subtle" data-act="modal-close" ${modal.busy?"disabled":""}>取消</button>`;
+        break;
+      case "vault-access":
+        body=vaultAccessView(modal);
+        break;
       case "project-encrypt":
         body = encryptProjectView(modal);
         break;
@@ -2611,6 +2692,10 @@
     "delete-clip": confirmRemoveItem,
     "delete-document": confirmRemoveItem,
     "import-project": importProject,
+    "vault-choose":chooseVault,
+    "vault-select":selectVault,
+    "vault-save":saveVaultDialog,
+    "vault-lock":()=>lockVault(),
     "decrypt-file": decryptProjectFile,
     "encrypt-project": () => {
       if (!localWorkspaceEnabled || !notebook?.project(state.route.project)?.items.length) return;
@@ -2842,6 +2927,7 @@
     event.preventDefault();
     switch (form.dataset.form) {
       case "draft-editor": if (state.modal?.kind === "draft-editor") runModal(() => state.modal.onConfirm()); break;
+      case "vault-access": if(state.modal?.kind==="vault-access")openVault(state.modal); break;
       case "project-encrypt": if (state.modal?.kind === "project-encrypt") saveEncryptedProject(state.modal); break;
       case "project-import": if (state.modal?.kind === "project-import") runModal(() => saveProjectImport(state.modal)); break;
       case "document-editor": runModal(() => saveDocument(state.modal)); break;
@@ -3014,7 +3100,7 @@
 
   // Closing the page ends open streams, and the server then stops those runs.
   window.addEventListener("beforeunload", (event) => {
-    if (anySending()) { event.preventDefault(); event.returnValue = ""; }
+    if (anySending()||vaultDirty()) { event.preventDefault(); event.returnValue = ""; }
   });
 
   // ------------------------------------------------------------------ start

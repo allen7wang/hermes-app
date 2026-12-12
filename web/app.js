@@ -981,6 +981,7 @@
   function saveForm() {
     const form = state.form;
     if (!form || form.busy) return;
+    if(vaultDirty()){form.feedback="资料库有未保存修改，请先返回摘录本保存并锁定。";form.ok=false;render();return;}
     if (anySending()) { form.feedback = "回复进行中，停止或完成后即可修改连接。"; form.ok = false; render(); return; }
     let conn;
     try { conn = formConnection(); } catch (error) { form.feedback = error.message; form.ok = false; render(); return; }
@@ -994,6 +995,7 @@
 
   function useConnection(mode) {
     if (mode === state.conn.mode) return;
+    if(vaultDirty()){showAlert("暂时不能切换","请先保存加密资料库。");return;}
     if (anySending()) { showAlert("暂时无法切换", "回复进行中，停止或完成后即可切换连接。"); return; }
     if (mode === "custom" && !(state.conn.url && state.conn.key)) { editConnection(); return; }
     state.conn = Object.assign({}, state.conn, { mode });
@@ -1004,6 +1006,7 @@
   }
 
   function removeCustomDialog() {
+    if(vaultDirty()){showAlert("暂时不能移除","请先保存加密资料库。");return;}
     if (anySending()) { showAlert("暂时无法移除", "回复进行中，停止或完成后即可修改连接。"); return; }
     openModal({
       kind: "confirm", title: `移除“${state.conn.name || Core.hostOf(state.conn.url) || "自定义连接"}”？`,
@@ -1039,6 +1042,7 @@
   function savePairing() {
     const modal = state.modal;
     if (!modal || modal.kind !== "pairConfirm") return;
+    if(vaultDirty()){modal.error="请先保存加密资料库。";render();return;}
     if (anySending()) { modal.error = "回复进行中，停止或完成后即可修改连接。"; render(); return; }
     const error = pairingAddressError(modal.payload.url);
     if (error) { modal.error = error; render(); return; }
@@ -1186,6 +1190,7 @@
   // ------------------------------------------------------------------ dialogs and notices
 
   function openModal(modal) {
+    HermesBackupReview.close();
     state.menu = null;
     state.modal = Object.assign({ busy: false, error: "" }, modal);
     render();
@@ -1196,6 +1201,7 @@
   }
 
   function closeModal() {
+    HermesBackupReview.close();
     state.modal = null;
     render();
   }
@@ -1217,6 +1223,15 @@
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = (title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "hermes") + ".md";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  function downloadProjectBackup(text, title, encrypted = false) {
+    const link = document.createElement("a");
+    const blob = new Blob([text], {type: "application/json;charset=utf-8"});
+    link.href = URL.createObjectURL(blob);
+    link.download = encrypted ? "Hermes - 加密项目备份.json" : title.replace(/[\\/:*?"<>|]+/g, " ").trim() + " - 项目备份.json";
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
@@ -1262,6 +1277,7 @@
 
   let previousRoute = null;
   function onRoute() {
+    HermesBackupReview.close();
     if (state.modal?.localOnly) state.modal = null;
     previousRoute = { name: state.route.name };
     if (previousRoute.name === "drafts") draftQuery = "";
@@ -1524,6 +1540,7 @@
       <section class="section">
         ${sectionTitle("常用")}
         <div class="tiles">
+          <button class="card shortcut" data-act="sample-backup" aria-haspopup="dialog">${tile("book", "info")}<strong>备份核对演示</strong><small>合成样本 · 对照和选编材料</small></button>
           <button class="card shortcut" data-open-library aria-haspopup="dialog">${tile("book", "accent")}<strong>研究写作台</strong><small>收藏、汇编与模板的合成样本</small></button>
           <button class="card shortcut" data-open-review aria-haspopup="dialog">${tile("book", "info")}<strong>项目复盘演示</strong><small>本地合成样本</small></button>
           <a class="card shortcut" href="#/search">${tile("search", "accent")}<strong>本页检索</strong><small>${localWorkspaceEnabled ? "查找项目材料和草稿" : "账号身份未验证"}</small></a>
@@ -1809,7 +1826,7 @@
       yield { kind: item.kind, key: item.kind + ":" + item.id, title: item.title, project: item.project,
         role: item.role, note: item.note, text: item.content };
     }
-    for (const [id, entry] of visibleDrafts()) {
+    for (const [id, entry] of (vaultAccess?[]:visibleDrafts())) {
       yield { kind: "draft", key: "draft:" + id, title: draftTitle(id, entry), text: entry.text };
     }
   }
@@ -1840,7 +1857,7 @@
     const search = `<label class="search">${icon("search")}<input type="search" id="workspaceQuery" value="${esc(route.query)}"
       autocomplete="off" aria-label="检索本页项目材料和草稿" placeholder="输入关键词"></label>`;
     if (!route.query.trim()) {
-      return `<div class="page workspace-search">${header}${search}<p class="footnote">搜索本次连接的项目摘录、笔记、手写资料和未发送草稿。</p></div>`;
+      return `<div class="page workspace-search">${header}${search}<p class="footnote">${vaultAccess?"仅搜索当前已解锁资料库的项目摘录、笔记和手写资料。":"搜索本次连接的项目摘录、笔记、手写资料和未发送草稿。"}</p></div>`;
     }
     const { counts, hits, total, page, pageCount } = Core.workspaceSearchPage(workspaceRecords(), route.query, route.scope, route.page);
     route.page = page;
@@ -1932,16 +1949,38 @@
   // ---- local project notebooks
 
   const notebookHref = id => "#/notebooks/" + enc(id);
-  const temporaryNotice = "当前连接未提供可验证的账号标识。摘录和手写资料仅在本页本次连接中可用。刷新、离开网页或重新保存连接前，请导出 Markdown。旧版摘录已隔离。";
+  const temporaryNotice = "当前连接未提供可验证的账号标识。摘录和手写资料仅在本页本次连接中可用。刷新、离开网页或重新保存连接前，请导出 Markdown 或项目备份。旧版摘录已隔离。";
   const relayNotice = "工作台中继未提供可验证的账号标识，无法判断何时换号。摘录和手写资料已锁定。";
   const changedNotice = "连接环境已变化，本页项目材料已清除。请刷新后重新开始。";
   let notebook = null;
+  let vaultAccess = null; // Unlocked key and snapshot; never persisted.
+  let vaultIdleMinutes=10, vaultDeadline=0, vaultTimer=null;
+  function stopVaultTimer(){clearTimeout(vaultTimer);vaultTimer=null;vaultDeadline=0;}
+  function checkVaultTimeout(){
+    if(!vaultAccess||!vaultDeadline)return;
+    if(Date.now()>=vaultDeadline){
+      stopVaultTimer();lockVault(true,"资料库因闲置超时锁定；未保存修改已放弃，已保存版本不变。");
+    } else {
+      clearTimeout(vaultTimer);vaultTimer=setTimeout(checkVaultTimeout,Math.max(1,vaultDeadline-Date.now()));
+    }
+  }
+  function touchVault(){
+    if(!vaultAccess)return;
+    if(vaultDeadline&&Date.now()>=vaultDeadline){checkVaultTimeout();return;}
+    vaultDeadline=Date.now()+vaultIdleMinutes*60000;checkVaultTimeout();
+  }
+  document.addEventListener("pointerdown",touchVault,true);
+  document.addEventListener("keydown",touchVault,true);
+  document.addEventListener("visibilitychange",checkVaultTimeout);
+  window.addEventListener("focus",checkVaultTimeout);
   let notebookNotice = relayNotice;
 
   let localWorkspaceEnabled = false;
   let draftQuery = "";
 
   function resetLocalWorkspace() {
+    HermesBackupReview.close();
+    stopVaultTimer();vaultAccess = null;
     if (state.modal?.localOnly) state.modal = null;
     state.drafts.clear();
     state.drafts = new Map();
@@ -1953,6 +1992,8 @@
   }
 
   function lockLocalWorkspace(cleanURL = true) {
+    HermesBackupReview.close();
+    stopVaultTimer();vaultAccess = null;
     localWorkspaceEnabled = false;
     state.drafts.clear();
     state.drafts = new Map();
@@ -1973,7 +2014,7 @@
 
   function notebookCard(clip) {
     return `<article class="card clip-card">
-      <header><small>${esc(clip.role)} · ${esc(new Date(clip.savedAt).toLocaleDateString())} 摘录</small><h2>${esc(clip.title)}</h2></header>
+      <header><small>${esc(clip.role)} · ${esc(new Date(clip.savedAt).toLocaleDateString())} ${clip.imported ? "已导入摘录" : "摘录"}</small><h2>${esc(clip.title)}</h2></header>
       <div class="clip-text">${esc(clip.content)}</div>
       ${clip.note ? `<div class="clip-note"><strong>笔记</strong><div class="clip-text">${esc(clip.note)}</div></div>` : ""}
       <footer><button class="link-btn" data-act="edit-clip" data-id="${clip.id}">编辑笔记与归属</button>
@@ -2001,12 +2042,272 @@
       const projects = notebook.projects();
       body = projects.length ? `<div class="group">${projects.map(item => `<a class="group-row" href="${esc(notebookHref(item.id))}">${tile("book", "accent", 30)}<strong class="grow ellipsis">${esc(item.name)}</strong><span>${item.count} 份材料</span>${icon("chevronRight")}</a>`).join("")}</div>`
         : emptyState("book", "还没有项目摘录或手写资料", "新建一篇手写资料，或从会话中摘录消息。") + `<a class="btn subtle block" href="#/sessions">选择会话</a>`;
-      body = `<div class="notebook-bar">${writeButton}</div>` + body;
+      body = `<div class="notebook-bar"><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="import-project">导入项目备份</button></div></div>` + body;
     } else {
-      body = `<div class="notebook-bar"><span>${view.items.length} 份材料 · 按保存顺序</span><div class="notebook-actions">${writeButton}<button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button></div></div>
+      body = `<div class="notebook-bar"><span>${view.items.length} 份材料 · 按保存顺序</span><div class="notebook-actions">${writeButton}${notebook.projects().length > 1 ? `<button class="btn subtle" data-act="compare-project" aria-haspopup="dialog">对照项目</button>` : ""}<button class="btn subtle" data-act="export-notebook">${icon("download")}导出 Markdown</button><button class="btn subtle" data-act="backup-project">下载项目备份</button><button class="btn subtle" data-act="encrypt-project">加密备份</button></div></div>
         <div class="stack">${view.items.map(item => item.kind === "document" ? documentCard(item) : notebookCard(item)).join("")}</div>`;
     }
-    return `<div class="page notebook-page">${header}${notebook ? `<p class="footnote">${esc(notebookNotice)}</p>` : ""}${body}</div>`;
+    const vaultPanel=notebook ? `<section class="card vault-panel"><h2>本机加密资料库</h2>
+      ${vaultAccess ? `<p>槽位 ${esc(vaultAccess.slot)} 已解锁 · 版本 ${vaultAccess.revision} · ${vaultDirty()?"有未保存修改":"已保存"}</p><button class="btn primary" data-act="vault-save" ${vaultDirty()?"":"disabled"}>保存到加密资料库</button> <button class="btn subtle" data-act="vault-lock">锁定资料库</button>
+          <div class="notebook-actions"><button class="btn subtle" data-act="vault-backup">加密备份整库</button><button class="btn subtle" data-act="vault-rotate" ${vaultDirty()?"disabled":""}>轮换口令</button><button class="btn danger" data-act="vault-delete" ${vaultDirty()?"disabled":""}>删除此槽位</button></div>
+          <label class="field"><span>闲置后自动锁定（未保存修改将丢失）</span><select id="vaultIdleMinutes">${[1,5,10,15,30].map(n=>`<option value="${n}" ${n===vaultIdleMinutes?"selected":""}>${n} 分钟</option>`).join("")}</select></label>`:
+          `<p>选用独立口令保存本机多个项目。不会验证或关联远程账号，默认仍为临时摘录本。</p><button class="btn subtle" data-act="vault-choose">打开本机资料库</button> <button class="btn subtle" data-act="vault-restore">恢复加密整库备份</button>`}
+      </section>` : "";
+    return `<div class="page notebook-page">${header}${notebook ? `<p class="footnote">${esc(notebookNotice)}</p>` : ""}${vaultPanel}${body}</div>`;
+  }
+
+  function vaultDirty() { return HermesVault.dirty(vaultAccess,notebook); }
+  async function chooseVault() {
+    if(!localWorkspaceEnabled||!notebook||vaultAccess)return;
+    if(!HermesVault.available()){showAlert("资料库不可用","需要 HTTPS 或 localhost 与 IndexedDB。");return;}
+    openModal({kind:"vault-choose",localOnly:true,workspace:notebook,slots:[]});
+    const modal=state.modal;
+    await runModal(async()=>{
+      const slots=await HermesVault.summary();
+      if(state.modal===modal&&notebook===modal.workspace&&localWorkspaceEnabled)modal.slots=slots;
+    });
+  }
+  function selectVault(el) {
+    const modal=state.modal;
+    if(modal?.kind!=="vault-choose"||modal.workspace!==notebook||!localWorkspaceEnabled)return;
+    const choice=modal.slots.find(s=>s.slot===el.dataset.slot);
+    if(!choice)return;
+    if(choice.exists&&notebook.projects().length){showAlert("请先保留临时资料","当前临时摘录本不为空；请导出所需项目后刷新页面，再打开已有加密资料库。不会自动丢弃或合并。");return;}
+    openModal({kind:"vault-access",localOnly:true,workspace:notebook,slot:choice.slot,exists:choice.exists});
+  }
+  function vaultAccessView(modal) {
+    return `<form data-form="vault-access"><h2>${modal.exists?"解锁":"创建"}资料库 ${esc(modal.slot)}</h2>
+      <p class="footnote">资料库属于当前浏览器本机，与你的服务器或账号无关。仅凭独立口令解锁；遗失口令无法恢复。${modal.exists?"解锁后将打开该资料库的项目。":"当前临时项目将写为加密资料库的初始版本。"}</p>
+      <label class="field"><span>独立资料库口令（12–256 字符）</span><input required id="vaultPassword" type="password" minlength="12" maxlength="256" autocomplete="off" ${modal.busy?"disabled":""}></label>
+      ${modal.exists?"":`<label class="field"><span>再次输入口令</span><input required type="password" id="vaultPasswordAgain" minlength="12" maxlength="256" autocomplete="off" ${modal.busy?"disabled":""}></label>`}
+      ${modal.error?`<p class="feedback bad" role="alert">${esc(modal.error)}</p>`:""}<div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy?"disabled":""}>取消</button><button type="submit" class="btn primary" ${modal.busy?"disabled":""}>${modal.exists?"解锁资料库":"创建加密资料库"}</button></div></form>`;
+  }
+  function openVault(modal) {
+    const password=document.getElementById("vaultPassword")?.value||"", again=document.getElementById("vaultPasswordAgain")?.value||"";
+    return runModal(async()=>{
+      if(modal.workspace!==notebook||!localWorkspaceEnabled||vaultAccess)throw Error(changedNotice);
+      if(!modal.exists&&password!==again)throw Error("两次口令不一致。");
+      if(modal.exists&&notebook.projects().length)throw Error("临时资料尚未移出；请先保留它们。");
+      let access, restored;
+      if(modal.exists){const result=await HermesVault.unlock(modal.slot,password);access=result.access;restored=result.notebook;}
+      else access=await HermesVault.create(modal.slot,password,modal.workspace);
+      if(state.modal!==modal||notebook!==modal.workspace||!localWorkspaceEnabled)return;
+      if(restored)notebook=restored;
+      vaultAccess=access;touchVault();
+      notebookNotice="本机加密资料库已解锁。修改后点「保存到加密资料库」提交新版本；未保存修改不会跨刷新保留。连接变化或刷新会锁定，不保存密码或连接设置。";
+      closeModal();go("#/notebooks");
+    });
+  }
+  function saveVaultDialog() {
+    if(!localWorkspaceEnabled||!vaultAccess||!vaultDirty())return;
+    const access=vaultAccess,workspace=notebook;
+    openModal({kind:"confirm",localOnly:true,title:"保存资料库新版本？",message:"只在本机写入加密资料。其它标签页有更新时不会覆盖，需重新核对。",confirmLabel:"保存加密版本",
+      async onConfirm(){
+        if(vaultAccess!==access||workspace!==notebook||!localWorkspaceEnabled)throw Error(changedNotice);
+        const next=await HermesVault.save(access,workspace);
+        if(vaultAccess!==access||workspace!==notebook||!localWorkspaceEnabled)return;
+        vaultAccess=next;closeModal();toast("加密资料库已保存");
+      }});
+  }
+  function lockVault(allowDiscard=false, notice="资料库已锁定，已清除页内明文。") {
+    if(!vaultAccess)return;
+    if(vaultDirty()&&!allowDiscard){
+      const access=vaultAccess;
+      openModal({kind:"confirm",localOnly:true,title:"存在未保存修改",message:"建议先取消、保存加密版本或导出修改后的项目。若确认继续，将明确放弃仅本页未保存的修改；已有加密版本不变。",danger:true,confirmLabel:"放弃未保存修改并锁定",onConfirm(){if(vaultAccess!==access)throw Error(changedNotice);closeModal();lockVault(true);}});return;
+    }
+    stopVaultTimer();vaultAccess=null;notebook=HermesNotebooks.createTemporary();notebookNotice=temporaryNotice;
+    composing=false;state.modal=null;
+    // Replace the now-private project route synchronously; a pending hashchange must not close a newly opened unlock dialog.
+    history.replaceState(null,"","#/notebooks");onRoute();toast(notice);
+  }
+
+  function vaultAction(kind){
+    if(!vaultAccess||!localWorkspaceEnabled||!notebook)return;
+    if(kind!=="vault-backup"&&vaultDirty()){showAlert("请先保存","整库轮换或删除需要已保存版本。");return;}
+    openModal({kind,localOnly:true,workspace:notebook,access:vaultAccess});
+  }
+  function vaultActionView(modal){
+    const exporting=modal.kind==="vault-backup",deleting=modal.kind==="vault-delete",busy=modal.busy?"disabled":"";
+    const count=modal.workspace.projects().reduce((n,p)=>n+p.count,0);
+    return `<form data-form="vault-lifecycle"><h2>${exporting?"加密备份整库":deleting?"永久删除资料库 "+esc(modal.access.slot):"轮换资料库口令"}</h2>
+    <p class="footnote">${exporting?`将备份当前解锁槽位 ${esc(modal.access.slot)} 的 ${modal.workspace.projects().length} 个项目 / ${count} 份材料${vaultDirty()?"（含未保存修改）":""}；不包含连接配置或远程标识，使用独立备份口令。`:deleting?"删除只作用于当前槽位的已保存密文，不删除独立备份或其它槽位。不可撤销。需重新核对当前口令并输入删除确认。":"新口令加密当前已保存资料库，旧口令将无法解锁此槽位。已有独立备份不会更改。"}</p>
+    ${!exporting?`<label class="field"><span>当前资料库口令</span><input id="vaultCurrentPassword" type="password" required minlength="12" maxlength="256" autocomplete="off" ${busy}></label>`:""}
+    ${!deleting?`<label class="field"><span>${exporting?"独立备份口令":"新的资料库口令"}</span><input id="vaultNewPassword" type="password" required minlength="12" maxlength="256" autocomplete="off" ${busy}></label><label class="field"><span>再次输入</span><input id="vaultNewPasswordAgain" type="password" required minlength="12" maxlength="256" autocomplete="off" ${busy}></label>`:`<label class="field"><span>输入 DELETE ${esc(modal.access.slot)} 确认</span><input id="vaultDeleteConfirm" required autocomplete="off" maxlength="8" ${busy}></label>`}
+    ${modal.error?`<p class="feedback bad" role="alert">${esc(modal.error)}</p>`:""}<div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${busy}>取消</button><button type="submit" class="btn ${deleting?"danger":"primary"}" ${busy}>${exporting?"加密并下载":deleting?"确认永久删除":"确认轮换"}</button></div></form>`;
+  }
+  function submitVaultAction(modal){
+    const old=document.getElementById("vaultCurrentPassword")?.value||"",next=document.getElementById("vaultNewPassword")?.value||"",again=document.getElementById("vaultNewPasswordAgain")?.value||"",confirmation=document.getElementById("vaultDeleteConfirm")?.value||"";
+    return runModal(async()=>{
+      const current=()=>state.modal===modal&&vaultAccess===modal.access&&notebook===modal.workspace&&localWorkspaceEnabled;
+      if(!current())throw Error(changedNotice);
+      if(modal.kind!=="vault-delete"&&next!==again)throw Error("两次口令不一致。");
+      if(modal.kind==="vault-backup"){
+        const text=await HermesVault.backup(modal.access,modal.workspace,next);
+        if(!current())return;
+        const blob=new Blob([text],{type:"application/json;charset=utf-8"}),link=document.createElement("a");
+        link.href=URL.createObjectURL(blob);link.download="Hermes - 加密资料库备份.json";link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+        closeModal();toast("加密整库备份已下载");
+      }else if(modal.kind==="vault-rotate"){
+        const updated=await HermesVault.rotate(modal.access,modal.workspace,old,next);
+        if(!current())return;
+        vaultAccess=updated;touchVault();closeModal();toast("资料库口令已轮换");
+      }else{
+        await HermesVault.remove(modal.access,modal.workspace,old,confirmation);
+        if(!current())return;
+        lockVault(true,"此槽位已删除，其它槽位和备份不变。");
+      }
+    });
+  }
+  function beginVaultRestore(){
+    if(vaultAccess||!localWorkspaceEnabled||!notebook)return;
+    if(notebook.projects().length){showAlert("请先保留临时资料","恢复需空的临时摘录本；先导出当前资料，刷新或锁定后再恢复。");return;}
+    if(!HermesVault.available()){showAlert("资料库不可用","需要 HTTPS 或 localhost 与 IndexedDB。");return;}
+    openModal({kind:"vault-restore",localOnly:true,workspace:notebook,text:"",preview:null,slots:[]});
+  }
+  function vaultRestoreView(modal){
+    const busy=modal.busy?"disabled":"";
+    return `<form data-form="vault-restore"><h2>恢复加密整库备份</h2><p class="footnote">只恢复到空槽位；不会覆盖或读取其它槽位。备份口令仅在本页解密，核对后为新槽位设置独立口令。</p>
+    <label class="field"><span>选择加密资料库 JSON（最大 6 MiB）</span><input data-file="vault-backup" type="file" accept=".json,application/json" ${busy}></label>
+    ${modal.text&&!modal.preview?`<label class="field"><span>备份口令</span><input id="vaultBackupPassword" type="password" required minlength="12" maxlength="256" autocomplete="off" ${busy}></label><button type="button" class="btn subtle" data-act="vault-preview" ${busy}>解密预览</button>`:""}
+    ${modal.preview?`<p class="feedback ok" role="status">已核对 ${modal.preview.projects().length} 个项目 · ${modal.preview.projects().reduce((n,p)=>n+p.count,0)} 份材料</p>${modal.preview.projects().length ? `<button type="button" class="btn subtle" data-act="inspect-backup" aria-haspopup="dialog" ${busy}>查看备份材料</button>` : ""}<ul>${modal.preview.projects().map(p=>`<li>${esc(p.name)} · ${p.count} 份材料</li>`).join("")}</ul><label class="field"><span>恢复到空槽位</span><select required id="vaultRestoreSlot" ${busy}><option value="">选择空槽位</option>${modal.slots.map(s=>`<option value="${esc(s.slot)}" ${s.exists?"disabled":""}>${esc(s.slot)} · ${s.exists?"已有资料库":"空槽位"}</option>`).join("")}</select></label><label class="field"><span>新槽位口令</span><input id="vaultRestorePassword" type="password" minlength="12" maxlength="256" required autocomplete="off" ${busy}></label><label class="field"><span>再次输入</span><input id="vaultRestoreAgain" type="password" minlength="12" maxlength="256" required autocomplete="off" ${busy}></label>`:""}
+    ${modal.error?`<p class="feedback bad" role="alert">${esc(modal.error)}</p>`:""}<div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${busy}>取消</button><button type="submit" class="btn primary" ${!modal.preview||modal.busy?"disabled":""}>确认恢复到空槽位</button></div></form>`;
+  }
+  function readVaultBackup(file){
+    const modal=state.modal;
+    if(modal?.kind!=="vault-restore")return;
+    modal.text="";modal.preview=null;
+    return runModal(async()=>{
+      if(file.size>HermesVault.MAX_BACKUP_BYTES)throw Error("整个资料库加密文件最大 6 MiB。");
+      const text=await file.text();HermesVault.backupRecord(text);
+      if(state.modal===modal&&modal.workspace===notebook&&localWorkspaceEnabled&&!vaultAccess)modal.text=text;
+    });
+  }
+  function previewVaultBackup(){
+    const modal=state.modal,pass=document.getElementById("vaultBackupPassword")?.value||"";
+    if(modal?.kind!=="vault-restore"||!modal.text)return;
+    return runModal(async()=>{
+      const preview=await HermesVault.previewBackup(modal.text,pass),slots=await HermesVault.summary();
+      if(state.modal===modal&&modal.workspace===notebook&&!vaultAccess&&localWorkspaceEnabled){
+        modal.preview=preview;modal.slots=slots;
+        // The decrypted preview is short-lived even when no slot has been unlocked.
+        const expires=Date.now()+300000;modal.previewExpires=expires;
+        setTimeout(()=>{if(state.modal===modal&&modal.previewExpires===expires){HermesBackupReview.close();modal.preview=null;modal.text="";modal.error="解密预览已过期，请重新选择文件。";render();}},300000);
+      }
+    });
+  }
+  function submitVaultRestore(modal){
+    const pass=document.getElementById("vaultRestorePassword")?.value||"",again=document.getElementById("vaultRestoreAgain")?.value||"",slot=document.getElementById("vaultRestoreSlot")?.value||"";
+    return runModal(async()=>{
+      if(state.modal!==modal||modal.workspace!==notebook||vaultAccess||!localWorkspaceEnabled||notebook.projects().length||!modal.preview||Date.now()>=modal.previewExpires)throw Error(changedNotice);
+      if(!modal.slots.some(s=>s.slot===slot&&!s.exists))throw Error("请选择空槽位。");
+      if(pass!==again)throw Error("两次口令不一致。");
+      const access=await HermesVault.restoreBackup(slot,modal.preview,pass);
+      if(state.modal!==modal||modal.workspace!==notebook||vaultAccess||!localWorkspaceEnabled)return;
+      notebook=modal.preview;vaultAccess=access;touchVault();
+      notebookNotice="恢复后的资料库已解锁并保存。独立于原备份和其它槽位。";
+      closeModal();go("#/notebooks");toast("已恢复加密资料库");
+    });
+  }
+
+  // Only pass material already available to the open, validated preview.
+  function inspectBackup() {
+    const modal = state.modal;
+    if (!localWorkspaceEnabled || !notebook || modal?.workspace !== notebook || modal.busy) return;
+    if (modal.kind === "project-import" && modal.parsed) {
+      HermesBackupReview.open({
+        scope: "项目备份", onDownload: downloadMarkdown,
+        books: [{ name: modal.parsed.project, items: modal.parsed.items }],
+        targets: notebook.projects().map(p => notebook.project(p.id))
+      });
+    } else if (modal.kind === "vault-restore" && modal.preview && Date.now() < modal.previewExpires) {
+      const books = modal.preview.projects().map(p => modal.preview.project(p.id));
+      HermesBackupReview.open({ scope: "整库备份", books, onDownload(text, title) {
+        if (state.modal === modal && modal.preview && Date.now() < modal.previewExpires) downloadMarkdown(text, title);
+        else HermesBackupReview.close();
+      } });
+    }
+  }
+
+  function importProject() {
+    if (!notebook || !localWorkspaceEnabled) return;
+    openModal({kind: "project-import", localOnly: true, workspace: notebook, parsed: null, encryptedText: "", text: "", name: ""});
+  }
+
+  async function readProjectFile(file) {
+    const modal = state.modal;
+    if (!modal || modal.kind !== "project-import" || modal.workspace !== notebook || !localWorkspaceEnabled) return;
+    modal.parsed = null;
+    modal.encryptedText = "";
+    modal.text = "";
+    await runModal(async () => {
+      if (file.size > HermesProjectCrypto.MAX_BYTES) throw new Error("项目备份最大 3 MiB（明文最大 2 MiB）。");
+      const text = await file.text();
+      if (state.modal !== modal || modal.workspace !== notebook || !localWorkspaceEnabled) return;
+      if (HermesProjectCrypto.envelope(text)) { modal.encryptedText = text; return; }
+      const parsed = HermesNotebooks.parseBackup(text);
+      modal.parsed = parsed;
+      modal.text = text;
+      modal.name = parsed.project;
+    });
+  }
+
+  function projectImportView(modal) {
+    return `<form data-form="project-import"><h2>导入项目备份</h2>
+      <p class="footnote">只在本页本次连接恢复为独立的新项目。请确认文件归属；不会续接远程会话、同步服务器或覆盖原资料。</p>
+      <label class="field"><span>选择明文（2 MiB）或加密（3 MiB）项目 JSON</span><input type="file" accept=".json,application/json" data-file="project-backup" ${modal.busy ? "disabled" : ""}></label>
+      ${modal.encryptedText && !modal.parsed ? `<label class="field"><span>备份口令</span><input type="password" id="decryptProjectPassword" maxlength="256" autocomplete="off" ${modal.busy ? "disabled" : ""}></label>
+      <button class="btn subtle" type="button" data-act="decrypt-file" ${modal.busy ? "disabled" : ""}>解密预览</button>` : ""}
+      ${modal.parsed ? `<p class="feedback ok" role="status">备份「${esc(modal.parsed.project)}」 · ${modal.parsed.items.length} 份材料 · 请核对后恢复</p>
+      <button type="button" class="btn subtle" data-act="inspect-backup" aria-haspopup="dialog" ${modal.busy ? "disabled" : ""}>查看备份材料</button>
+      <label class="field"><span>新项目名称</span><input id="backupProjectName" maxlength="80" required autocomplete="off" value="${esc(modal.name)}"></label>` : ""}
+      ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
+      <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy ? "disabled" : ""}>取消</button>
+      <button type="submit" class="btn primary" ${(!modal.parsed || modal.busy) ? "disabled" : ""}>恢复为新项目</button></div></form>`;
+  }
+
+  function decryptProjectFile() {
+    const modal = state.modal;
+    if (!modal || modal.kind !== "project-import" || modal.workspace !== notebook || !localWorkspaceEnabled || !modal.encryptedText) return;
+    const passphrase = document.getElementById("decryptProjectPassword")?.value || "";
+    return runModal(async () => {
+      const text = await HermesProjectCrypto.decrypt(modal.encryptedText, passphrase);
+      if (state.modal !== modal || modal.workspace !== notebook || !localWorkspaceEnabled) return;
+      const parsed = HermesNotebooks.parseBackup(text);
+      modal.parsed = parsed;
+      modal.text = text;
+      modal.name = parsed.project;
+    });
+  }
+
+  function encryptProjectView(modal) {
+    return `<form data-form="project-encrypt"><h2>下载加密项目备份</h2>
+      <p class="footnote">仅在本机用独立口令加密原文；不会上传，不保存口令，丢失口令无法恢复。至少 12 个字符，建议长随机口令。文件名不含项目名称。</p>
+      <label class="field"><span>备份口令</span><input required type="password" id="encryptProjectPassword" minlength="12" maxlength="256" autocomplete="new-password" ${modal.busy ? "disabled" : ""}></label>
+      <label class="field"><span>再次输入口令</span><input required type="password" id="confirmProjectPassword" minlength="12" maxlength="256" autocomplete="new-password" ${modal.busy ? "disabled" : ""}></label>
+      ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
+      <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy ? "disabled" : ""}>取消</button><button type="submit" class="btn primary" ${modal.busy ? "disabled" : ""}>加密并下载</button></div></form>`;
+  }
+
+  function saveEncryptedProject(modal) {
+    const passphrase = document.getElementById("encryptProjectPassword")?.value || "";
+    const confirm = document.getElementById("confirmProjectPassword")?.value || "";
+    return runModal(async () => {
+      if (passphrase !== confirm) throw Error("两次口令不一致。");
+      if (modal.workspace !== notebook || !localWorkspaceEnabled) throw Error(changedNotice);
+      const current = modal.workspace.project(modal.projectId);
+      if (!current?.items.length) throw Error("项目已变化，请返回重新选择。");
+      const text = await HermesProjectCrypto.encrypt(HermesNotebooks.backup(current.name, current.items), passphrase);
+      if (state.modal !== modal || modal.workspace !== notebook || !localWorkspaceEnabled) return;
+      downloadProjectBackup(text, "", true);
+      closeModal();
+    });
+  }
+
+  function saveProjectImport(modal) {
+    if (!modal.parsed || modal.workspace !== notebook || !localWorkspaceEnabled) throw new Error(changedNotice);
+    const id = notebook.restoreProject(modal.text, modal.name);
+    closeModal();
+    go(notebookHref(id));
   }
 
   function clipEditor(source, existing = null) {
@@ -2048,7 +2349,7 @@
   function clipForm(modal) {
     const disabled = modal.busy ? "disabled" : "";
     return `<form data-form="clip-editor"><h2>${modal.existing ? "编辑项目摘录" : "摘录到项目"}</h2>
-      <p class="footnote">${esc(temporaryNotice)}</p>
+      <p class="footnote">${esc(vaultAccess?notebookNotice:temporaryNotice)}</p>
       <details class="clip-preview"><summary>${esc(modal.source.title)} · ${esc(modal.source.role)} · 查看原文</summary><div class="clip-text">${esc(modal.source.content)}</div></details>
       ${projectField(modal)}
       <label class="field"><span>我的笔记（可选）</span><textarea id="clipNote" rows="3" maxlength="2000" ${disabled}>${esc(modal.note)}</textarea></label>
@@ -2223,6 +2524,7 @@
       ${pageHead(setup ? "连接 Hermes" : "设置")}
       ${setup ? `<div class="card intro">${mark(44)}<div><strong>连接你自己的 Hermes</strong><p>填写服务地址和 API 密钥，或用另一台设备上的配对码添加。网页版只读写服务器上的会话和定时任务。</p></div></div>`
         : `<div class="card profile">${mark(48)}<span class="grow"><strong>${esc(connectionName())}</strong><small class="ellipsis">${esc(conn.mode === "default" ? workbenchURL : conn.url)}</small><small>${dot(status.tone)}${status.title}${state.models.length ? ` · ${state.models.length} 个模型名称` : ""}</small></span></div>`}
+      ${setup ? `<button class="btn subtle block" data-act="sample-backup" aria-haspopup="dialog">试用备份核对（合成数据）</button>` : ""}
       ${setup ? `<button class="btn subtle block" data-open-library aria-haspopup="dialog">打开研究写作台（合成数据）</button>` : ""}
       ${setup ? `<button class="btn subtle block" data-open-review aria-haspopup="dialog">打开项目复盘演示（合成数据）</button>` : ""}
       <h3 class="group-title">连接</h3>
@@ -2260,7 +2562,7 @@
       ${form.feedback ? `<p class="feedback ${form.ok ? "ok" : "bad"}" role="status">${icon(form.ok ? "checkCircle" : "alert")}<span>${esc(form.feedback)}</span></p>` : ""}
       ${form.models.length ? `<div class="model-list">${form.models.slice(0, 12).map((name) => `<span class="chip small">${esc(name)}</span>`).join("")}</div>` : ""}
       ${localWorkspaceEnabled && visibleDrafts().length ? `<p class="footnote warning-text">保存连接将清除本页的未发送文字草稿。</p>` : ""}
-      ${notebook?.projects().length ? `<p class="footnote warning-text">保存连接将清除本页摘录和手写资料。需要保留时请先回到摘录本导出 Markdown。</p>` : ""}
+      ${notebook?.projects().length ? `<p class="footnote warning-text">保存连接将清除本页摘录和手写资料。需要保留时请先回到摘录本导出 Markdown 或项目备份。</p>` : ""}
       <div class="form-actions">
         ${connectionValid() ? `<button type="button" class="btn subtle" data-act="cancel-form">取消</button>` : ""}
         <button type="button" class="btn subtle" data-act="test-form" ${form.busy ? "disabled" : ""}>${form.busy ? spinner() : ""}测试连接</button>
@@ -2301,6 +2603,26 @@
           ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
           <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close">取消</button>
           <button type="submit" class="btn primary">保存草稿</button></div></form>`;
+        break;
+      case "vault-choose":
+        body=`<h2>选择本机加密资料库</h2><p class="footnote">三个槽位相互独立，名称不包含项目内容。只有显式解锁才读取材料。</p>${modal.error?`<p role="alert" class="feedback bad">${esc(modal.error)}</p>`:""}<div class="stack">${modal.slots.map(s=>`<button class="btn subtle block" data-act="vault-select" data-slot="${esc(s.slot)}">${s.exists?"解锁":"创建"}资料库 ${esc(s.slot)}</button>`).join("")}</div><button class="btn subtle" data-act="modal-close" ${modal.busy?"disabled":""}>取消</button>`;
+        break;
+      case "vault-access":
+        body=vaultAccessView(modal);
+        break;
+      case "vault-backup":
+      case "vault-rotate":
+      case "vault-delete":
+        body=vaultActionView(modal);
+        break;
+      case "vault-restore":
+        body=vaultRestoreView(modal);
+        break;
+      case "project-encrypt":
+        body = encryptProjectView(modal);
+        break;
+      case "project-import":
+        body = projectImportView(modal);
         break;
       case "document-editor":
         body = documentForm(modal);
@@ -2514,6 +2836,51 @@
     },
     "delete-clip": confirmRemoveItem,
     "delete-document": confirmRemoveItem,
+    "sample-backup": () => HermesBackupReview.sample(downloadMarkdown),
+    "inspect-backup": inspectBackup,
+    "compare-project": () => {
+      if (!localWorkspaceEnabled || !notebook) return;
+      const projects = notebook.projects();
+      const source = projects.findIndex(p => p.id === state.route.project);
+      if (source < 0 || projects.length < 2) return;
+      HermesBackupReview.open({
+        scope: "本页项目", onDownload: downloadMarkdown, source, books: projects.map(p => notebook.project(p.id)),
+        compareWith: projects.length === 2 ? 1 - source : ""
+      });
+    },
+    "import-project": importProject,
+    "vault-choose":chooseVault,
+    "vault-select":selectVault,
+    "vault-save":saveVaultDialog,
+    "vault-lock":()=>lockVault(),
+    "vault-backup":()=>vaultAction("vault-backup"),
+    "vault-rotate":()=>vaultAction("vault-rotate"),
+    "vault-delete":()=>vaultAction("vault-delete"),
+    "vault-restore":beginVaultRestore,
+    "vault-preview":previewVaultBackup,
+    "decrypt-file": decryptProjectFile,
+    "encrypt-project": () => {
+      if (!localWorkspaceEnabled || !notebook?.project(state.route.project)?.items.length) return;
+      if (!HermesProjectCrypto.available()) { showAlert("无法加密备份", "请通过 HTTPS 或 localhost 安全来源打开。"); return; }
+      openModal({kind: "project-encrypt", localOnly: true, workspace: notebook, projectId: state.route.project});
+    },
+    "backup-project": () => {
+      const workspace = notebook;
+      const projectId = state.route.project;
+      const view = workspace?.project(projectId);
+      if (!view?.items.length || !localWorkspaceEnabled) return;
+      openModal({kind: "confirm", localOnly: true, title: "下载项目 JSON 备份？",
+        message: "备份仅写到本机，不包括连接配置、API 密钥或服务端会话标识；其中原文可能包含敏感资料。请妥善保存。",
+        confirmLabel: "下载备份",
+        onConfirm() {
+          if (workspace !== notebook || !localWorkspaceEnabled) throw new Error(changedNotice);
+          const current = workspace.project(projectId);
+          if (!current?.items.length) throw new Error("项目已变化，请返回重新选择。");
+          downloadProjectBackup(HermesNotebooks.backup(current.name, current.items), current.name);
+          closeModal();
+        }
+      });
+    },
     "export-notebook": () => {
       const view = notebook?.project(state.route.project);
       if (view?.items.length) downloadMarkdown(HermesNotebooks.markdown(view.name, view.items), view.name);
@@ -2722,6 +3089,11 @@
     event.preventDefault();
     switch (form.dataset.form) {
       case "draft-editor": if (state.modal?.kind === "draft-editor") runModal(() => state.modal.onConfirm()); break;
+      case "vault-access": if(state.modal?.kind==="vault-access")openVault(state.modal); break;
+      case "vault-lifecycle": if(["vault-backup","vault-rotate","vault-delete"].includes(state.modal?.kind))submitVaultAction(state.modal);break;
+      case "vault-restore": if(state.modal?.kind==="vault-restore")submitVaultRestore(state.modal);break;
+      case "project-encrypt": if (state.modal?.kind === "project-encrypt") saveEncryptedProject(state.modal); break;
+      case "project-import": if (state.modal?.kind === "project-import") runModal(() => saveProjectImport(state.modal)); break;
       case "document-editor": runModal(() => saveDocument(state.modal)); break;
       case "clip-editor": runModal(() => saveClip(state.modal)); break;
       case "connection": saveForm(); break;
@@ -2764,6 +3136,7 @@
       case "clipProject":
         if (state.modal?.kind === "clip-editor" || state.modal?.kind === "document-editor") state.modal.project = el.value;
         return;
+      case "backupProjectName": if (state.modal?.kind === "project-import") state.modal.name = el.value; return;
       case "documentTitle": if (state.modal?.kind === "document-editor") state.modal.title = el.value; return;
       case "documentBody": if (state.modal?.kind === "document-editor") state.modal.content = el.value; return;
       case "clipNote": if (state.modal?.kind === "clip-editor") state.modal.note = el.value; return;
@@ -2822,6 +3195,12 @@
       state.jobs.refreshSeconds = Number(el.value) || 0;
       store.set(KEYS.refresh, String(state.jobs.refreshSeconds));
       render();
+    } else if (el.id==="vaultIdleMinutes"&&vaultAccess) {
+      const minutes=Number(el.value);if([1,5,10,15,30].includes(minutes)){vaultIdleMinutes=minutes;touchVault();}
+    } else if (el.dataset.file==="vault-backup"&&el.files[0]) {
+      readVaultBackup(el.files[0]);
+    } else if (el.dataset.file === "project-backup" && el.files[0]) {
+      readProjectFile(el.files[0]);
     } else if (el.dataset.file === "image" && el.files[0]) {
       const conv = currentConversation();
       if (conv) attachImage(conv, el.files[0]);
@@ -2834,6 +3213,7 @@
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+      if (document.getElementById("backupReview")?.open) return;
       if (!overlay.hidden && overlay.innerHTML) { closeScanner(); return; }
       if (state.menu) { state.menu = null; render(); return; }
       if (state.modal && !state.modal.busy && !state.modal.saving) { closeModal(); return; }
@@ -2856,7 +3236,9 @@
     attachImage(conv, file);
   });
 
-  document.addEventListener("compositionstart", () => { composing = true; });
+  document.addEventListener("compositionstart", event => {
+    if (event.target.id !== "inspectQuery") composing = true;
+  });
   document.addEventListener("compositionend", () => {
     composing = false;
     if (renderDeferred) scheduleRender();
@@ -2889,7 +3271,7 @@
 
   // Closing the page ends open streams, and the server then stops those runs.
   window.addEventListener("beforeunload", (event) => {
-    if (anySending()) { event.preventDefault(); event.returnValue = ""; }
+    if (anySending()||vaultDirty()) { event.preventDefault(); event.returnValue = ""; }
   });
 
   // ------------------------------------------------------------------ start

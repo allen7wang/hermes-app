@@ -130,9 +130,9 @@ def main(suite="notebooks"):
                     if "error" in result:
                         raise AssertionError(result["error"])
                     # Chrome can finish a small local download after the browser has reported success.
-                    expected_files = 0 if suite in ("drafts", "search", "review", "library") else 1
+                    expected_files = 0 if suite in ("drafts", "search", "review", "library", "vault", "backup_review") else 1
                     for _ in range(100):
-                        files = list(downloads.glob("*.md"))
+                        files = list(downloads.glob("*.json" if suite in ("project_backup", "vault_lifecycle") else "*.md"))
                         if len(files) >= expected_files:
                             break
                         time.sleep(0.05)
@@ -149,6 +149,18 @@ def main(suite="notebooks"):
                         assert export.startswith(prefix + "## 2. " + result["sourceTitle"] + "\n\n来源角色 · "), export[:300]
                         assert result["clip"] in export and export.endswith("```text\n合成摘录笔记\n```\n")
                         assert "只在别处" not in export and "mock-key" not in export and mock.base not in export
+                    elif suite == "project_backup":
+                        assert len(files) == 1 and files[0].name == "合成项目 - 项目备份.json", files
+                        assert files[0].read_bytes() == result["backupText"].encode("utf-8")
+                    elif suite == "vault_lifecycle":
+                        assert len(files) == 1 and files[0].name == "Hermes - 加密资料库备份.json", files
+                        assert files[0].read_bytes() == result["encrypted"].encode("utf-8")
+                    elif suite == "review_collection":
+                        assert len(files) == 1 and files[0].name == "信使 - 核对选编.md", files
+                        assert list(downloads.iterdir()) == files
+                        assert files[0].read_bytes() == result["preview"].encode("utf-8")
+                        for excluded in ("mock-key", mock.base, "仅供核对", "不该导出的第一份"):
+                            assert excluded not in result["preview"]
                     elif suite == "exports":
                         assert len(files) == 1 and files[0].name == "项目发布复盘 - 所选消息.md", files
                         assert files[0].read_bytes() == result["preview"].encode("utf-8"), "download differs from reviewed text"
@@ -158,7 +170,7 @@ def main(suite="notebooks"):
                         full = files[0].read_text()
                         assert "On branch release/5.0" in full and "顺便推送发布分支。" in full
                         assert "会话已压缩" in full and "You are Hermes." not in full
-                    elif suite in ("review", "library"):
+                    elif suite in ("review", "library", "backup_review"):
                         assert not list(downloads.iterdir()), list(downloads.iterdir())
                     else:
                         assert not files, files
@@ -171,14 +183,22 @@ def main(suite="notebooks"):
                         print("PASS downloaded Markdown contains both sources, full text and notes")
                     elif suite == "documents":
                         print("PASS downloaded UTF-8 file preserves authored text, fences, clip provenance and note; zero gateway writes")
+                    elif suite == "project_backup":
+                        print("PASS actual downloaded JSON matches preview and no gateway writes")
+                    elif suite == "vault_lifecycle":
+                        print("PASS actual portable encrypted JSON matches backup and no gateway writes")
+                    elif suite == "review_collection":
+                        print("PASS one explicit local Markdown download equals preview byte for byte, no gateway writes")
                     elif suite == "exports":
                         print("PASS selected UTF-8 download matches preview byte for byte")
                     elif suite == "transcript":
                         print("PASS original full transcript downloads in a fresh browser profile")
-                    elif suite in ("review", "library"):
+                    elif suite in ("review", "library", "backup_review"):
                         print(f"PASS {suite} generated no downloads or gateway writes")
-                    elif suite == "search":
-                        print("PASS search created no downloads or gateway writes")
+                    elif suite in ("search", "vault"):
+                        print(f"PASS {suite} created no downloads or gateway writes")
+                    elif suite == "project_crypto":
+                        print("PASS encrypted single-project compatibility; no gateway writes")
                     else:
                         print("PASS only the four explicit sends reached the synthetic gateway, once each")
                 finally:

@@ -105,6 +105,7 @@ const HermesBackupReview = (() => {
     reader.innerHTML = `<header class="review-heading">
       <div><small>${esc(scope)} · 本地只读</small><h2 id="inspectHeading">材料核对</h2></div>
       <div class="inspect-actions">
+        <button class="btn subtle" id="collectionUndo" disabled>撤销选编操作</button>
         <button class="btn primary" id="inspectCollection" aria-controls="collectionPanel">查看选编 · 0</button>
         <button class="btn subtle" id="inspectClose">关闭核对</button>
       </div>
@@ -120,6 +121,8 @@ const HermesBackupReview = (() => {
         <select id="inspectKind" aria-label="材料类型"><option value="">全部材料</option><option value="document">手写资料</option><option value="clip">摘录</option></select>
         <select id="inspectStatus" aria-label="对照结果"></select>
         <select id="inspectProgress" aria-label="核对进度"><option value="">全部进度</option><option value="todo">未核对</option><option value="flag">待复查</option><option value="done">已核对</option></select>
+        <button class="chip small" id="collectLeft"></button>
+        <button class="chip small" id="collectRight"></button>
         <button class="link-btn" id="inspectReset">清除筛选</button>
       </div>
       <p class="review-status" role="status" id="inspectCount"></p>
@@ -178,6 +181,7 @@ const HermesBackupReview = (() => {
         return !needle || [...row.left, ...row.right].some(item =>
           [item.title, item.content, item.note, item.role].some(text => text?.toLowerCase().includes(needle)));
       });
+      collection.setFiltered(visible, books[from.value], targets[to.value]);
       const position = Math.max(0, Math.min(index, visible.length - 1));
       current = visible[position];
       page = Math.floor(position / pageSize);

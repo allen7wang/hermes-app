@@ -11,7 +11,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const VERSION = "5.7.0";
+  const VERSION = "5.9.0";
 
   // ---------------------------------------------------------------- text helpers
 

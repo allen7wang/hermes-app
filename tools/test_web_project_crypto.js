@@ -27,12 +27,14 @@ async function testEncryptedBackup(){
  check(!ui.contentDocument.querySelector(action("inspect-backup")),"rejected input has no reader");
  await fill("#decryptProjectPassword",password);await click(action("decrypt-file"));
  await until(()=>ui.contentDocument.querySelector(".modal [role=status]")?.textContent.includes("1 份材料"),"decrypted preview");
+ check(ui.contentDocument.querySelector('form[data-form=project-import] [type=submit]').disabled &&
+   ui.contentDocument.querySelector("#restoreFeedback").textContent.includes("1 份内容相同"),"preflight decrypted backup only");
  await click(action("inspect-backup"));
  check((await element(".inspect-body")).textContent===body,"read decrypted material as literal text");
  await click("#inspectClose");
  check(!ui.contentDocument.querySelector("#backupReview"),"reader removed before restore");
- await fill("#backupProjectName","加密副本");await click('form[data-form=project-import] [type=submit]');
- await until(()=>ui.contentDocument.querySelector(".notebook-page h1")?.textContent==="加密副本","restored copy");
+ await click(action("use-copy-name"));await click('form[data-form=project-import] [type=submit]');
+ await until(()=>ui.contentDocument.querySelector(".notebook-page h1")?.textContent==="合成加密项目（副本）","restored copy");
  check(ui.contentDocument.querySelector(".document-card .clip-text").textContent===body,"literal document");
  check(!ui.contentDocument.querySelector(".document-card em"),"literal markup");
  check(await proxyCount()===before,"offline encrypted actions did not access gateway");

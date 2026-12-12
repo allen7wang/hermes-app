@@ -23,9 +23,12 @@ def main(suite="notebooks"):
     script = Path(__file__).with_name(f"test_web_{suite}.js")
     stream_path = "/proxy/api/sessions/s_weekly/chat/stream"
     expected_inputs = ["合成草稿，模拟未保存", "合成草稿，手动发送", "合成草稿，模拟压缩", "旧标签页未保存"] if suite == "drafts" else []
-    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    chrome = os.environ.get("HERMES_CHROME") or shutil.which("google-chrome") or shutil.which("chromium")
+    if not chrome and sys.platform == "darwin":
+        chrome = shutil.which("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
     if not chrome:
         raise SystemExit("Chrome or Chromium required for the notebook UI regression")
+    chrome = str(Path(chrome).resolve())
     mock = protocol_test.MockHermes().start()
     if suite == "exports":
         mock.messages["s_release"][4]["content"] += "\n\n" + "甲" * 180 + "全文定位🎯\n<em>字面文本</em>\n`````\n末行\n"
@@ -202,7 +205,8 @@ def main(suite="notebooks"):
                     else:
                         print("PASS only the four explicit sends reached the synthetic gateway, once each")
                 finally:
-                    os.killpg(browser.pid, signal.SIGTERM)
+                    if browser.poll() is None:
+                        os.killpg(browser.pid, signal.SIGTERM)
                     browser.wait(timeout=5)
     finally:
         server.shutdown()

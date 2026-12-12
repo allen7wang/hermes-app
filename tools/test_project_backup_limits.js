@@ -36,3 +36,28 @@ test("backup roundtrip retains ordered literal materials and strips remote refer
   assert.throws(()=>book.restoreProject(text,"项目"));
   assert.equal(book.projects().length,2);
 });
+test("preflight is read-only, handles multiple collisions and rechecks the destination at write time",()=>{
+  const book=Lib.createTemporary(), text=wrap([doc()]);
+  const original=book.restoreProject(text,"原项目");
+  assert.equal(book.restoreDestination("  原项目 ").conflict,original);
+  const copy=book.restoreDestination("原项目").suggestion;
+  assert.equal(copy,"原项目（副本）");
+  assert.equal(book.restoreDestination(" "+copy+" ").destination,copy);
+  assert.equal(book.projects().length,1);
+  book.restoreProject(text,copy);
+  assert.throws(()=>book.restoreProject(text,copy),/同名/);
+  assert.equal(book.restoreDestination("原项目").suggestion,"原项目（副本 2）");
+  for(const invalid of ["  ","a\nb","a".repeat(81)]) {
+    assert.ok(book.restoreDestination(invalid).error);
+    assert.throws(()=>book.restoreProject(text,invalid));
+  }
+  assert.equal(book.projects().length,2);
+});
+test("copy names respect the project limit without splitting a surrogate pair",()=>{
+  const book=Lib.createTemporary(), text=wrap([doc()]);
+  const name="样".repeat(75)+"📒甲乙丙";
+  book.restoreProject(text,name);
+  const copy=book.restoreDestination(name).suggestion;
+  assert.equal(copy,"样".repeat(75)+"（副本）");
+  assert.equal(book.project(book.restoreProject(text,copy)).name,copy);
+});

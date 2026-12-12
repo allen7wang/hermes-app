@@ -2210,14 +2210,17 @@
   }
 
   // Only pass material already available to the open, validated preview.
-  function inspectBackup() {
+  function inspectBackup(compareConflict = false) {
     const modal = state.modal;
     if (!localWorkspaceEnabled || !notebook || modal?.workspace !== notebook || modal.busy) return;
     if (modal.kind === "project-import" && modal.parsed) {
+      const projects = notebook.projects();
+      const conflict = compareConflict && notebook.restoreDestination(modal.name).conflict;
+      const target = projects.findIndex(p => p.id === conflict);
       HermesBackupReview.open({
         scope: "项目备份", onDownload: downloadMarkdown,
         books: [{ name: modal.parsed.project, items: modal.parsed.items }],
-        targets: notebook.projects().map(p => notebook.project(p.id))
+        targets: projects.map(p => notebook.project(p.id)), compareWith: target < 0 ? "" : target
       });
     } else if (modal.kind === "vault-restore" && modal.preview && Date.now() < modal.previewExpires) {
       const books = modal.preview.projects().map(p => modal.preview.project(p.id));
@@ -2251,7 +2254,37 @@
     });
   }
 
+  function restoreFeedback(modal, plan) {
+    if (!plan.error) return '<p class="feedback ok">名称可用。将新建独立项目，保留全部材料。</p>';
+    if (!plan.conflict) return `<p class="feedback bad">${esc(plan.error)}</p>`;
+    const existing = modal.workspace.project(plan.conflict);
+    const rows = HermesBackupReview.compare(modal.parsed.items, existing.items);
+    const same = rows.filter(row => row.status === "same" || row.status === "time").length;
+    return `<p class="feedback bad">${esc(plan.error)}已有 ${existing.items.length} 份材料。</p>
+      <p class="footnote"><span>备份中有 ${same} 份内容相同（忽略时间，逐份配对）。可改用「${esc(plan.suggestion)}」。</span></p>
+      <div class="form-actions">
+        <button class="btn subtle" type="button" data-act="inspect-conflict" aria-haspopup="dialog">对照同名项目</button>
+        <button class="btn subtle" type="button" data-act="use-copy-name">使用建议名称</button>
+      </div>`;
+  }
+
+  function updateImportName(input, useSuggestion = false) {
+    const modal = state.modal;
+    if (!input || modal?.kind !== "project-import" || !modal.parsed || modal.busy ||
+        modal.workspace !== notebook || !localWorkspaceEnabled) return;
+    if (useSuggestion) {
+      input.value = notebook.restoreDestination(input.value).suggestion || input.value;
+      input.focus();
+    }
+    modal.name = input.value;
+    const plan = notebook.restoreDestination(modal.name);
+    input.form.querySelector("#restoreFeedback").innerHTML = restoreFeedback(modal, plan);
+    input.form.querySelector("[type=submit]").disabled = Boolean(plan.error);
+    input.setAttribute("aria-invalid", String(Boolean(plan.error)));
+  }
+
   function projectImportView(modal) {
+    const plan = modal.parsed && modal.workspace.restoreDestination(modal.name);
     return `<form data-form="project-import"><h2>导入项目备份</h2>
       <p class="footnote">只在本页本次连接恢复为独立的新项目。请确认文件归属；不会续接远程会话、同步服务器或覆盖原资料。</p>
       <label class="field"><span>选择明文（2 MiB）或加密（3 MiB）项目 JSON</span><input type="file" accept=".json,application/json" data-file="project-backup" ${modal.busy ? "disabled" : ""}></label>
@@ -2259,10 +2292,11 @@
       <button class="btn subtle" type="button" data-act="decrypt-file" ${modal.busy ? "disabled" : ""}>解密预览</button>` : ""}
       ${modal.parsed ? `<p class="feedback ok" role="status">备份「${esc(modal.parsed.project)}」 · ${modal.parsed.items.length} 份材料 · 请核对后恢复</p>
       <button type="button" class="btn subtle" data-act="inspect-backup" aria-haspopup="dialog" ${modal.busy ? "disabled" : ""}>查看备份材料</button>
-      <label class="field"><span>新项目名称</span><input id="backupProjectName" maxlength="80" required autocomplete="off" value="${esc(modal.name)}"></label>` : ""}
+      <label class="field"><span>新项目名称</span><input id="backupProjectName" maxlength="80" required autocomplete="off" aria-describedby="restoreFeedback" aria-invalid="${Boolean(plan.error)}" value="${esc(modal.name)}"></label>
+      <div id="restoreFeedback" aria-live="polite">${restoreFeedback(modal, plan)}</div>` : ""}
       ${modal.error ? `<p class="feedback bad" role="alert">${esc(modal.error)}</p>` : ""}
       <div class="modal-actions"><button type="button" class="btn subtle" data-act="modal-close" ${modal.busy ? "disabled" : ""}>取消</button>
-      <button type="submit" class="btn primary" ${(!modal.parsed || modal.busy) ? "disabled" : ""}>恢复为新项目</button></div></form>`;
+      <button type="submit" class="btn primary" ${(!modal.parsed || plan.error || modal.busy) ? "disabled" : ""}>恢复为新项目</button></div></form>`;
   }
 
   function decryptProjectFile() {
@@ -2837,7 +2871,9 @@
     "delete-clip": confirmRemoveItem,
     "delete-document": confirmRemoveItem,
     "sample-backup": () => HermesBackupReview.sample(downloadMarkdown),
-    "inspect-backup": inspectBackup,
+    "inspect-backup": () => inspectBackup(),
+    "inspect-conflict": () => inspectBackup(true),
+    "use-copy-name": () => updateImportName(document.getElementById("backupProjectName"), true),
     "compare-project": () => {
       if (!localWorkspaceEnabled || !notebook) return;
       const projects = notebook.projects();
@@ -3136,7 +3172,7 @@
       case "clipProject":
         if (state.modal?.kind === "clip-editor" || state.modal?.kind === "document-editor") state.modal.project = el.value;
         return;
-      case "backupProjectName": if (state.modal?.kind === "project-import") state.modal.name = el.value; return;
+      case "backupProjectName": updateImportName(el); return;
       case "documentTitle": if (state.modal?.kind === "document-editor") state.modal.title = el.value; return;
       case "documentBody": if (state.modal?.kind === "document-editor") state.modal.content = el.value; return;
       case "clipNote": if (state.modal?.kind === "clip-editor") state.modal.note = el.value; return;

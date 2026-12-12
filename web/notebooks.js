@@ -156,10 +156,26 @@ const HermesNotebooks = (() => {
       return null;
     }
 
+    function restoreDestination(name) {
+      let destination;
+      try { destination = singleLine(name, "新项目名称"); }
+      catch (error) { return { error: error.message }; }
+      if (!projectIds.has(destination)) return { destination };
+      // Keep the existing UTF-16 length limit and never split a surrogate pair.
+      for (let i = 1; ; i++) {
+        const suffix = i === 1 ? "（副本）" : "（副本 " + i + "）";
+        const prefix = destination.slice(0, 80 - suffix.length).replace(/[\uD800-\uDBFF]$/, "");
+        const suggestion = prefix + suffix;
+        if (!projectIds.has(suggestion)) return {
+          error: "本页已有同名项目，无法覆盖。", conflict: projectIds.get(destination), suggestion
+        };
+      }
+    }
+
     function restoreProject(text, name) {
       const restored = parseBackup(text); // Validate every item before making any change.
-      const destination = singleLine(name, "新项目名称");
-      if (projectIds.has(destination)) throw new Error("本页已有同名项目，请另取名称；不会合并或覆盖材料。");
+      const { destination, error } = restoreDestination(name);
+      if (error) throw new Error(error);
       const projectId = bookId(destination);
       for (const [index, item] of restored.items.entries()) {
         const id = ++nextId;
@@ -169,7 +185,7 @@ const HermesNotebooks = (() => {
       return projectId;
     }
 
-    return { capture, edit, saveDocument, remove, projects, project, restoreProject, allItems: () => items.values() };
+    return { capture, edit, saveDocument, remove, projects, project, restoreDestination, restoreProject, allItems: () => items.values() };
   }
 
   const { markdownLiteral: literal, markdownHeading: heading } = window.HermesCore;
